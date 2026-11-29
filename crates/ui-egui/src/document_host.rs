@@ -563,7 +563,7 @@ mod tests {
                 name: "customXml/item1.xml".into(),
                 content_type: "application/xml".into(),
                 data: Arc::from(original.as_slice()),
-                rels: vec![],
+                ..Default::default()
             }],
             ..Default::default()
         }));
