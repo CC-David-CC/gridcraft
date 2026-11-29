@@ -28,6 +28,7 @@ use std::rc::Rc;
 
 use craft_web_host::web::{FileData, Host, Message};
 use craft_web_host::{Mode, Outgoing, file_name, message_type};
+use gridcraft_ui_egui::document_host::Save as DocumentSave;
 use gridcraft_ui_egui::{Inbox, Services, SheetApp};
 use wasm_bindgen::JsValue;
 
@@ -49,6 +50,7 @@ pub struct Bridge {
     save_target: Rc<SaveTarget>,
     /// Names of the files handed to the host since the last frame.
     saved: Rc<RefCell<Vec<String>>>,
+    canvas: web_sys::EventTarget,
 }
 
 impl Bridge {
@@ -68,7 +70,7 @@ impl Bridge {
             }
             Mode::Page => SaveTarget::Page(canvas.clone()),
         };
-        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default() })
+        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default(), canvas: canvas.clone().into() })
     }
 
     /// Send saved and exported files to the host instead of downloading them, and hear files
@@ -91,6 +93,41 @@ impl Bridge {
         }
     }
 
+    pub fn configure_document_host(&self, app: &mut SheetApp) -> Result<(), String> {
+        let save = self.save_target.clone();
+        let request = self.clone();
+        let report = self.clone();
+        app.enable_document_host(
+            Box::new(move |value| {
+                let payload = SaveMessage { name: value.name, bytes: value.bytes, export: false };
+                save.post(payload, Some(&value)).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
+            }),
+            Box::new(move |value| request.post_document_message("document-request", value)),
+            Box::new(move |value| report.post_document_message("document-state", value)),
+        )
+    }
+    fn post_document_message(&self, kind: &str, value: &serde_json::Value) -> Result<(), String> {
+        use wasm_bindgen::JsCast as _;
+        let message = js_sys::JSON::parse(&value.to_string()).map_err(|_| "Invalid document metadata")?;
+        let name = format!("gridcraft:{kind}");
+        js_sys::Reflect::set(&message, &"type".into(), &JsValue::from_str(&name)).map_err(|_| "Could not encode document message")?;
+        if self.host.mode() == craft_web_host::Mode::Parent {
+            let window = web_sys::window().ok_or("No browser window")?;
+            let origin = window.location().origin().map_err(|_| "No browser origin")?;
+            window
+                .parent()
+                .map_err(|_| "No parent host")?
+                .ok_or("No parent host")?
+                .post_message(&message, &origin)
+                .map_err(|_| "Could not deliver document message".into())
+        } else {
+            let options = web_sys::CustomEventInit::new();
+            options.set_detail(&message);
+            let event = web_sys::CustomEvent::new_with_event_init_dict(&name, &options).map_err(|_| "Could not encode document event")?;
+            self.canvas.dispatch_event(event.unchecked_ref()).map(|_| ()).map_err(|_| "Could not deliver document event".into())
+        }
+    }
+
     pub fn post_ready(&self) {
         let _ = self.host.post_ready(env!("CARGO_PKG_VERSION"), false);
     }
@@ -103,6 +140,10 @@ impl Bridge {
     /// name it was saved as, and the host hears when unsaved changes appear or go away (the
     /// crate does not repeat a state it already reported).
     pub fn sync(&self, app: &mut SheetApp) {
+        if app.document_host.enabled {
+            app.report_host_state();
+            return;
+        }
         let saved = std::mem::take(&mut *self.saved.borrow_mut());
         sync_saved(&saved, app);
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
@@ -110,7 +151,7 @@ impl Bridge {
 
     fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
         let name = file_name(Some(path), "document");
-        self.save_target.post(SaveMessage::new(&name, bytes)).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
+        self.save_target.post(SaveMessage::new(&name, bytes), None).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
         self.saved.borrow_mut().push(name);
         Ok(())
     }
@@ -132,15 +173,22 @@ enum SaveTarget {
 }
 
 impl SaveTarget {
-    fn post(&self, save: SaveMessage<'_>) -> Result<(), JsValue> {
+    fn post(&self, save: SaveMessage<'_>, document: Option<&DocumentSave<'_>>) -> Result<(), JsValue> {
         let buffer = js_sys::Uint8Array::from(save.bytes).buffer();
         let kind = message_type(APP, Outgoing::Save.kind());
         let payload = js_sys::Object::new();
         let set = |key, value: JsValue| js_sys::Reflect::set(&payload, &JsValue::from_str(key), &value);
         set("name", save.name.into())?;
         set("bytes", buffer.clone().into())?;
-        set("saveAs", JsValue::FALSE)?;
+        set("saveAs", JsValue::from_bool(document.is_some_and(|save| save.save_as)))?;
         set("export", JsValue::from_bool(save.export))?;
+        if let Some(document) = document {
+            set("id", JsValue::from_str(&document.id))?;
+            set("documentId", JsValue::from_str(&document.document))?;
+            set("revision", JsValue::from_str(&document.revision))?;
+            set("operation", if document.save_as { "file.saveAs" } else { "file.save" }.into())?;
+            set("documentSave", JsValue::TRUE)?;
+        }
         match self {
             Self::Parent { parent, origin } => {
                 set("type", kind.as_str().into())?;
