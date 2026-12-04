@@ -195,6 +195,9 @@ impl SheetApp {
                 Ok(Json::Null)
             }
             "app.checkForUpdates" | "help.checkForUpdates" => {
+                if self.document_host.enabled {
+                    return Some(Err("Updates are managed by the desktop.".into()));
+                }
                 self.check_for_updates();
                 Ok(Json::Null)
             }

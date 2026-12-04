@@ -305,7 +305,9 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
                 ("app.language.english", "Interface Language: English", ""),
                 ("app.language.japanese", "Interface Language: Japanese", ""),
             ] {
-                v.push(json!({"id": id, "label": label, "params": params, "enabled": true, "ui": true}));
+                if !app.document_host.enabled || id != "app.checkForUpdates" {
+                    v.push(json!({"id": id, "label": label, "params": params, "enabled": true, "ui": true}));
+                }
             }
             ok(Json::Array(filter_commands(v, s("search"))))
         }
