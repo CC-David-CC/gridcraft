@@ -315,10 +315,16 @@ impl SheetApp {
             return Err("Protected workbooks require an account save; local plaintext recovery is disabled.".into());
         }
         let editor = self.editor.as_ref().map(|e| {
+            use gridcraft_engine::formula::FormulaLocale;
+            let locale = match e.locale {
+                FormulaLocale::En => "en",
+                FormulaLocale::Es => "es",
+                FormulaLocale::Pl => "pl",
+            };
             json!({"sheet":e.sheet_in(&d.wb),"cell":e.cell.to_string(),"text":e.text,
             "original":e.original,"formulaBar":e.from_formula_bar,"python":e.python,"pythonCell":e.py_cell,
             "enterMode":e.enter_mode,"caret":e.caret,"anchor":e.anchor,"completion":e.completion,
-            "locale":match e.locale {gridcraft_engine::formula::FormulaLocale::En=>"en",gridcraft_engine::formula::FormulaLocale::Es=>"es"}})
+            "locale":locale})
         });
         // Workbook's JSON intentionally omits retained package parts and sheet file IDs. Use
         // the same native XLSX codec as Save so recovery keeps those supported file features.
@@ -386,6 +392,7 @@ impl SheetApp {
             e.enter_mode = editor["enterMode"].as_bool().unwrap_or(true);
             e.locale = match editor["locale"].as_str() {
                 Some("es") => gridcraft_engine::formula::FormulaLocale::Es,
+                Some("pl") => gridcraft_engine::formula::FormulaLocale::Pl,
                 _ => gridcraft_engine::formula::FormulaLocale::En,
             };
             let length = e.text.chars().count();
@@ -581,28 +588,32 @@ mod tests {
     }
     #[test]
     fn localized_pending_formula_keeps_entry_syntax_and_caret_on_recovery() {
-        let mut app = hosted();
-        app.ui.language = crate::i18n::Language::Es;
-        app.begin_edit(Some("=SUMA(1;2)".into()), true);
-        let editor = app.editor.as_mut().unwrap();
-        editor.caret = 4;
-        editor.anchor = 2;
-        let snapshot = control(&mut app, "document.recoverySnapshot", json!({})).unwrap();
-        let mut restored = hosted();
-        let before = restored.host_state();
-        control(
-            &mut restored,
-            "document.restoreSnapshot",
-            json!({"version":1,"data":snapshot["data"],"expectedRevision":before["hostDocumentState"]["documents"][0]["revision"]}),
-        )
-        .unwrap();
-        let editor = restored.editor.as_ref().unwrap();
-        assert_eq!(editor.locale, gridcraft_engine::formula::FormulaLocale::Es);
-        assert_eq!((editor.caret, editor.anchor), (4, 2));
-        restored.run("file.saveAs", json!({"path":"Documents/Localized.xlsx"})).unwrap();
-        let cell = restored.session.run("cell.get", json!({"cell":"A1"})).unwrap();
-        assert_eq!(cell["formula"], "=SUM(1,2)");
-        assert_eq!(cell["value"], 3.0);
+        use crate::i18n::Language;
+        for language in [Language::Es, Language::Pl] {
+            let mut app = hosted();
+            app.ui.language = language;
+            app.begin_edit(Some("=SUMA(1;2)".into()), true);
+            let editor = app.editor.as_mut().unwrap();
+            editor.caret = 4;
+            editor.anchor = 2;
+            let snapshot = control(&mut app, "document.recoverySnapshot", json!({})).unwrap();
+            let mut restored = hosted();
+            let before = restored.host_state();
+            control(
+                &mut restored,
+                "document.restoreSnapshot",
+                json!({"version":1,"data":snapshot["data"],"expectedRevision":before["hostDocumentState"]["documents"][0]["revision"]}),
+            )
+            .unwrap();
+            let editor = restored.editor.as_ref().unwrap();
+            assert_eq!(editor.text, "=SUMA(1;2)");
+            assert_eq!(editor.locale, language.formula_locale());
+            assert_eq!((editor.caret, editor.anchor), (4, 2));
+            restored.run("file.saveAs", json!({"path":"Documents/Localized.xlsx"})).unwrap();
+            let cell = restored.session.run("cell.get", json!({"cell":"A1"})).unwrap();
+            assert_eq!(cell["formula"], "=SUM(1,2)");
+            assert_eq!(cell["value"], 3.0);
+        }
     }
     #[test]
     fn two_sheet_formulas_and_styles_survive_recovery_and_xlsx() {
