@@ -12,7 +12,8 @@ pub(super) fn about(ui: &mut egui::Ui, d: &mut Dialog, hosted: bool) {
     });
     ui.separator();
     match d.tab.as_str() {
-        "Contributors" => crate::credits::contributor_list(ui, !hosted),
+        "Contributors" if hosted => crate::credits::contributor_list(ui, false),
+        "Contributors" => crate::credits::contributors_ui(ui),
         "Models" => crate::credits::models_ui(ui),
         _ => {
             ui.heading(crate::channel::name());
