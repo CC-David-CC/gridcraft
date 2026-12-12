@@ -242,6 +242,67 @@ fn filter_commands(commands: Vec<Json>, search: Option<&str>) -> Vec<Json> {
     commands.into_iter().filter(|c| has(c, "id") || has(c, "label") || in_menu(c)).collect()
 }
 
+fn available_commands(app: &SheetApp, search: Option<&str>) -> Json {
+    let mut v: Vec<Json> = app.session.commands().into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect();
+    let language_params = format!("{{language: {}}} (alias: code)", crate::i18n::Language::code_list("|"));
+    for (id, label, params) in [
+        ("ui.ribbonTab", "Ribbon Tab", ""),
+        ("app.checkForUpdates", "Check for Updates…", ""),
+        (
+            "data.fromClipboard",
+            "From Clipboard",
+            "{delimiter?, at?} → as data.fromTextCsv {text, delimiter?, at?} with the text on the system clipboard: into a new sheet, or at the cell `at`",
+        ),
+        ("view.collapseRibbon", "Collapse Ribbon", ""),
+        (
+            "view.expandFormulaBar",
+            "Expand Formula Bar",
+            "{on?: bool} (toggles without it) → {on}; {lines: int} sets the expanded height (1 collapses) → {on, lines}",
+        ),
+        ("ui.pythonMode", "Python Mode", "{on?: bool} (toggles without it) → {on}; a refused start is an error"),
+        ("view.darkMode", "Dark Mode", ""),
+        ("view.theme", "Display Theme", ""),
+        ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
+        ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
+        ("options.highlightActiveRow", "Highlight the active cell's row", "{on?: bool} (toggles without it) → {on}"),
+        (
+            "options.agents",
+            "Agents",
+            "{controlPort?: int, readRoot?: string, writeRoot?: string, whenAppClosed?: launch|headless|error} saves those settings → {settings, status, allowed, mcpFlag}",
+        ),
+        ("view.interfaceScale", "Interface Size", "{percent: 75–200 | \"auto\"} (100 = auto; clamped)"),
+        ("ui.window.minimize", "Minimize Window", ""),
+        ("ui.window.maximize", "Maximize Window", "{on: bool}"),
+        ("ui.window.close", "Close Window", ""),
+        ("ui.window.beginResize", "Resize Window", "{direction: north|south|east|west|northeast|northwest|southeast|southwest}"),
+        ("ui.dialog", "Open Dialog", ""),
+        (
+            "ui.selectionMode",
+            "Extend or Add to Selection",
+            "{mode?: \"extend\" (F8) | \"add\" (Shift+F8) | \"off\"} → {mode}; {} reports the mode",
+        ),
+        ("ui.backstage", "File (Backstage view)", "{page?: home|new|open|info|saveAs|print|export|options|account|close}"),
+        (
+            "ui.printSettings",
+            "Print Settings",
+            "{printer?: discovered name, copies?: 1..999, duplex?: printerDefault|off|longEdge|shortEdge|null, grayscale?: bool, refresh?: bool} → {printer,copies,duplex,grayscale,printers,ready,busy,discovering,status,detail}; {} inspects without submitting",
+        ),
+        (
+            "ui.printSubmit",
+            "Submit Print Job",
+            "existing file.print sheet/pagination params → {printing,bytes,pending}; submits without opening a dialog",
+        ),
+        ("app.language.set", "Interface Language", language_params.as_str()),
+        ("app.language.english", "Interface Language: English", ""),
+        ("app.language.japanese", "Interface Language: Japanese", ""),
+    ] {
+        if !app.document_host.enabled || id != "app.checkForUpdates" {
+            v.push(json!({"id": id, "label": label, "params": params, "enabled": true, "ui": true}));
+        }
+    }
+    Json::Array(filter_commands(v, search))
+}
+
 /// Dispatches one control request: commands, inspection, UI state, dialogs, editing, synthetic input, open/save/quit and screenshots. Unknown methods (and unknown command ids) return an error. Immediate answers request a repaint; `ui.screenshot` is admitted asynchronously instead of being answered here.
 pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -> Outcome {
     let s = |k: &str| p.get(k).and_then(Json::as_str);
@@ -266,66 +327,7 @@ pub fn handle(app: &mut SheetApp, ctx: &egui::Context, method: &str, p: &Json) -
             };
             wrap(run_in(app, target, id, if params.is_null() { json!({}) } else { params }))
         }
-        "engine.commands" => {
-            let mut v: Vec<Json> = app.session.commands().into_iter().map(|c| serde_json::to_value(c).unwrap_or_default()).collect();
-            let language_params = format!("{{language: {}}} (alias: code)", crate::i18n::Language::code_list("|"));
-            for (id, label, params) in [
-                ("ui.ribbonTab", "Ribbon Tab", ""),
-                ("app.checkForUpdates", "Check for Updates…", ""),
-                (
-                    "data.fromClipboard",
-                    "From Clipboard",
-                    "{delimiter?, at?} → as data.fromTextCsv {text, delimiter?, at?} with the text on the system clipboard: into a new sheet, or at the cell `at`",
-                ),
-                ("view.collapseRibbon", "Collapse Ribbon", ""),
-                (
-                    "view.expandFormulaBar",
-                    "Expand Formula Bar",
-                    "{on?: bool} (toggles without it) → {on}; {lines: int} sets the expanded height (1 collapses) → {on, lines}",
-                ),
-                ("ui.pythonMode", "Python Mode", "{on?: bool} (toggles without it) → {on}; a refused start is an error"),
-                ("view.darkMode", "Dark Mode", ""),
-                ("view.theme", "Display Theme", ""),
-                ("view.animations", "Animations", "{on?: bool} (toggles without it) → {on}"),
-                ("options.autoComplete", "Enable AutoComplete for cell values", "{on?: bool} (toggles without it) → {on}"),
-                ("options.highlightActiveRow", "Highlight the active cell's row", "{on?: bool} (toggles without it) → {on}"),
-                (
-                    "options.agents",
-                    "Agents",
-                    "{controlPort?: int, readRoot?: string, writeRoot?: string, whenAppClosed?: launch|headless|error} saves those settings → {settings, status, allowed, mcpFlag}",
-                ),
-                ("view.interfaceScale", "Interface Size", "{percent: 75–200 | \"auto\"} (100 = auto; clamped)"),
-                ("ui.window.minimize", "Minimize Window", ""),
-                ("ui.window.maximize", "Maximize Window", "{on: bool}"),
-                ("ui.window.close", "Close Window", ""),
-                ("ui.window.beginResize", "Resize Window", "{direction: north|south|east|west|northeast|northwest|southeast|southwest}"),
-                ("ui.dialog", "Open Dialog", ""),
-                (
-                    "ui.selectionMode",
-                    "Extend or Add to Selection",
-                    "{mode?: \"extend\" (F8) | \"add\" (Shift+F8) | \"off\"} → {mode}; {} reports the mode",
-                ),
-                ("ui.backstage", "File (Backstage view)", "{page?: home|new|open|info|saveAs|print|export|options|account|close}"),
-                (
-                    "ui.printSettings",
-                    "Print Settings",
-                    "{printer?: discovered name, copies?: 1..999, duplex?: printerDefault|off|longEdge|shortEdge|null, grayscale?: bool, refresh?: bool} → {printer,copies,duplex,grayscale,printers,ready,busy,discovering,status,detail}; {} inspects without submitting",
-                ),
-                (
-                    "ui.printSubmit",
-                    "Submit Print Job",
-                    "existing file.print sheet/pagination params → {printing,bytes,pending}; submits without opening a dialog",
-                ),
-                ("app.language.set", "Interface Language", language_params.as_str()),
-                ("app.language.english", "Interface Language: English", ""),
-                ("app.language.japanese", "Interface Language: Japanese", ""),
-            ] {
-                if !app.document_host.enabled || id != "app.checkForUpdates" {
-                    v.push(json!({"id": id, "label": label, "params": params, "enabled": true, "ui": true}));
-                }
-            }
-            ok(Json::Array(filter_commands(v, s("search"))))
-        }
+        "engine.commands" => ok(available_commands(app, s("search"))),
         "engine.journal" => ok(json!(app.session.journal.iter().map(|(id, p)| json!({"command": id, "params": p})).collect::<Vec<_>>())),
         "document.inspect" | "sheet.read" | "cell.get" | "selection.stats" => wrap(direct(app, method, p, false)),
         "ui.inspect" => ok(inspect(app, ctx)),
