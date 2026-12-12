@@ -85,6 +85,7 @@ pub use control::{ControlRequest, ControlResponse};
 
 mod app;
 mod clock;
+pub mod document_host;
 mod services;
 mod state;
 
@@ -252,6 +253,8 @@ pub(crate) type AgentRoots = std::sync::Arc<gridcraft_engine::file_access::Autom
 pub(crate) type WorkbookSnapshot = Vec<(u64, std::sync::Arc<gridcraft_engine::model::Workbook>)>;
 
 pub struct SheetApp {
+    /// Opt-in document ownership and confirmed-save boundary supplied by a host.
+    pub document_host: document_host::State,
     pub session: Session,
     pub ui: UiState,
     /// The window chrome to draw (see [`Chrome`]).
