@@ -15,7 +15,8 @@
 //! - `gridcraft:save` (to the host): `{ name, saveAs, bytes, export }` for every file GridCraft
 //!   would otherwise download. With `export: false`, the host stores the XLSX workbook; with
 //!   `export: true`, it stores a separate file (such as a PDF) without replacing the workbook.
-//!   `saveAs` remains `false`; it does not distinguish Save from Save As here.
+//!   Ordinary embedding sets `saveAs` to false. The opt-in document host also reports
+//!   the save operation, ticket, document and revision for durable acknowledgements.
 //! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -69,7 +70,12 @@ impl Bridge {
             }
             Mode::Page => SaveTarget::Page(canvas.clone()),
         };
-        Some(Self { host: Rc::new(host), save_target: Rc::new(save_target), saved: Rc::default(), canvas: canvas.clone().into() })
+        Some(Self {
+            host: Rc::new(host),
+            save_target: Rc::new(save_target),
+            saved: Rc::default(),
+            canvas: canvas.clone().into(),
+        })
     }
 
     /// Send saved and exported files to the host instead of downloading them, and hear files
@@ -93,23 +99,13 @@ impl Bridge {
     }
 
     pub fn configure_document_host(&self, app: &mut SheetApp) -> Result<(), String> {
-        let save = self.host.clone();
+        let save = self.save_target.clone();
         let request = self.clone();
         let report = self.clone();
         app.enable_document_host(
             Box::new(move |value| {
-                save.post_identified_save(
-                    value.name,
-                    value.bytes,
-                    value.save_as,
-                    &craft_web_host::SaveContext {
-                        id: &value.id,
-                        document_id: &value.document,
-                        revision: &value.revision,
-                        operation: if value.save_as { "file.saveAs" } else { "file.save" },
-                        document_save: true,
-                    },
-                )
+                save.post(SaveMessage::new(value.name, value.bytes), Some(&value))
+                    .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
             }),
             Box::new(move |value| request.post_document_message("document-request", value)),
             Box::new(move |value| report.post_document_message("document-state", value)),
@@ -117,12 +113,17 @@ impl Bridge {
     }
     fn post_document_message(&self, kind: &str, value: &serde_json::Value) -> Result<(), String> {
         use wasm_bindgen::JsCast as _;
-        let message = js_sys::JSON::parse(&value.to_string()).map_err(|_| "Invalid document metadata")?;
+        let message =
+            js_sys::JSON::parse(&value.to_string()).map_err(|_| "Invalid document metadata")?;
         let name = format!("gridcraft:{kind}");
-        js_sys::Reflect::set(&message, &"type".into(), &name.clone().into()).map_err(|_| "Could not encode document message")?;
+        js_sys::Reflect::set(&message, &"type".into(), &name.clone().into())
+            .map_err(|_| "Could not encode document message")?;
         if self.host.mode() == craft_web_host::Mode::Parent {
             let window = web_sys::window().ok_or("No browser window")?;
-            let origin = window.location().origin().map_err(|_| "No browser origin")?;
+            let origin = window
+                .location()
+                .origin()
+                .map_err(|_| "No browser origin")?;
             window
                 .parent()
                 .map_err(|_| "No parent host")?
@@ -132,8 +133,12 @@ impl Bridge {
         } else {
             let options = web_sys::CustomEventInit::new();
             options.set_detail(&message);
-            let event = web_sys::CustomEvent::new_with_event_init_dict(&name, &options).map_err(|_| "Could not encode document event")?;
-            self.canvas.dispatch_event(event.unchecked_ref()).map(|_| ()).map_err(|_| "Could not deliver document event".into())
+            let event = web_sys::CustomEvent::new_with_event_init_dict(&name, &options)
+                .map_err(|_| "Could not encode document event")?;
+            self.canvas
+                .dispatch_event(event.unchecked_ref())
+                .map(|_| ())
+                .map_err(|_| "Could not deliver document event".into())
         }
     }
 
@@ -155,12 +160,15 @@ impl Bridge {
         }
         let saved = std::mem::take(&mut *self.saved.borrow_mut());
         sync_saved(&saved, app);
-        self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
+        self.host
+            .post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
     }
 
     fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
         let name = file_name(Some(path), "document");
-        self.save_target.post(SaveMessage::new(&name, bytes)).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
+        self.save_target
+            .post(SaveMessage::new(&name, bytes), None)
+            .map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
         self.saved.borrow_mut().push(name);
         Ok(())
     }
@@ -177,20 +185,46 @@ impl Bridge {
 /// A save-only adapter: the pinned host crate's `post_save` cannot add app-specific fields.
 /// All other messages and transport detection still go through `Host`.
 enum SaveTarget {
-    Parent { parent: web_sys::Window, origin: String },
+    Parent {
+        parent: web_sys::Window,
+        origin: String,
+    },
     Page(web_sys::HtmlCanvasElement),
 }
 
 impl SaveTarget {
-    fn post(&self, save: SaveMessage<'_>) -> Result<(), JsValue> {
+    fn post(
+        &self,
+        save: SaveMessage<'_>,
+        ticket: Option<&gridcraft_ui_egui::document_host::Save<'_>>,
+    ) -> Result<(), JsValue> {
         let buffer = js_sys::Uint8Array::from(save.bytes).buffer();
         let kind = message_type(APP, Outgoing::Save.kind());
         let payload = js_sys::Object::new();
-        let set = |key, value: JsValue| js_sys::Reflect::set(&payload, &JsValue::from_str(key), &value);
+        let set =
+            |key, value: JsValue| js_sys::Reflect::set(&payload, &JsValue::from_str(key), &value);
         set("name", save.name.into())?;
         set("bytes", buffer.clone().into())?;
-        set("saveAs", JsValue::FALSE)?;
         set("export", JsValue::from_bool(save.export))?;
+        if let Some(ticket) = ticket {
+            // Only the document host acknowledges a particular revision. Posting
+            // the bytes does not mark this workbook as saved.
+            set("id", ticket.id.as_str().into())?;
+            set("documentId", ticket.document.as_str().into())?;
+            set("revision", ticket.revision.as_str().into())?;
+            set("saveAs", ticket.save_as.into())?;
+            set(
+                "operation",
+                JsValue::from_str(if ticket.save_as {
+                    "file.saveAs"
+                } else {
+                    "file.save"
+                }),
+            )?;
+            set("documentSave", JsValue::TRUE)?;
+        } else {
+            set("saveAs", JsValue::FALSE)?;
+        }
         match self {
             Self::Parent { parent, origin } => {
                 set("type", kind.as_str().into())?;
@@ -215,9 +249,16 @@ fn deliver_open(inbox: &Inbox, ctx: &egui::Context, name: &str, data: &FileData)
         return;
     };
     if data.size() > MAX_OPEN_BYTES as f64 {
-        log::warn!("host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20);
+        log::warn!(
+            "host file is {} bytes, over the {} MiB host open limit; not opened",
+            data.size(),
+            MAX_OPEN_BYTES >> 20
+        );
         return;
     }
-    inbox.lock().unwrap_or_else(|e| e.into_inner()).push((open_name(name), array.to_vec()));
+    inbox
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((open_name(name), array.to_vec()));
     ctx.request_repaint();
 }
