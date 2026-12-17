@@ -46,7 +46,7 @@ pub fn start() {
         let app_bridge = bridge.clone();
         let result = eframe::WebRunner::new()
             .start(
-                canvas,
+                canvas.clone(),
                 options,
                 Box::new(move |cc| {
                     gridcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
@@ -119,6 +119,14 @@ pub fn start() {
                 }),
             )
             .await;
+        if result.is_ok()
+            && bridge.is_some()
+            && query_param("host").as_deref() == Some("parent")
+            && query_param("documentHost").as_deref() == Some("1")
+            && let Err(e) = keep_editor_focus(&canvas)
+        {
+            log::warn!("could not track the editor's text input: {e:?}");
+        }
         if let (Err(e), Some(bridge)) = (&result, &bridge) {
             bridge.post_failed(&format!("{e:?}"));
         }
@@ -129,6 +137,26 @@ pub fn start() {
             }
         }
     });
+}
+
+/// eframe inserts its hidden text input immediately after the canvas at startup.
+/// During an internal handoff, the canvas blur sees the document body focused
+/// and eframe drops subsequent keys until repaint. Ignore only that transition.
+/// A real blur, including a return to the parent chat, must still reach eframe.
+fn keep_editor_focus(canvas: &web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
+    let Some(agent) = canvas.next_element_sibling() else { return Ok(()) };
+    if !agent.matches("input[type=text][autocapitalize=off]")? {
+        return Ok(());
+    }
+    let target = agent.unchecked_into::<web_sys::EventTarget>();
+    let on_blur = wasm_bindgen::closure::Closure::<dyn Fn(web_sys::FocusEvent)>::new(move |event: web_sys::FocusEvent| {
+        if event.is_trusted() && event.related_target().as_ref() == Some(&target) {
+            event.stop_immediate_propagation();
+        }
+    });
+    canvas.add_event_listener_with_callback_and_bool("blur", on_blur.as_ref().unchecked_ref(), true)?;
+    let _ = on_blur.into_js_value();
+    Ok(())
 }
 
 fn query() -> String {
