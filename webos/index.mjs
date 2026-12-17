@@ -85,10 +85,24 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   const pending = () => pendingDocuments.size > 0 || !!nativeState?.documents.some(document => document.pendingSaves > 0) || commandPending > 0 || initializing || dialogs.active;
   const bindingSnapshot = () => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, ...(binding?.acceptedRevision && {acceptedRevision:binding.acceptedRevision}), loaded});};
   let lastBinding = '';
+  // An acknowledged write describes one immutable workbook version. Undo,
+  // Redo and typing can all leave a newer version waiting for AutoSave.
+  let fileNotice;
+  function showFileStatus(message) {
+    fileNotice={binding:bindings.get(currentDocument),clean:message,shown:message};
+    status.textContent=message;
+  }
+  function refreshFileStatus(state) {
+    // Save errors, recovery instructions and in-flight writes take precedence.
+    if(!fileNotice||fileNotice.binding!==bindings.get(currentDocument)||status.textContent!==fileNotice.shown||!state)return;
+    const message=!state.dirty ? fileNotice.clean : !state.autosaveEnabled ?
+      'Unsaved changes. AutoSave is off.' : 'Unsaved changes. AutoSave pending. Choose Save to save now.';
+    if(message!==fileNotice.shown)status.textContent=fileNotice.shown=message;
+  }
   const accountAutosave=createAccountAutosave({save:automaticSave,onState(value){
     if(disposed)return;
     if(value.state==='retrying')status.textContent=(files.temporary ? 'AutoSave in this tab will retry.' : 'Account AutoSave will retry a confirmed no-write failure. Local recovery remains separate.');
-    if(value.state==='waiting'&&activeState()?.autosaveEnabled===false)status.textContent=(files.temporary ? 'AutoSave is off in this tab.' : 'Account AutoSave is off. Local recovery continues independently.');
+    if(value.state==='waiting'&&!bindings.has(currentDocument)&&activeState()?.autosaveEnabled===false)status.textContent=(files.temporary ? 'AutoSave is off in this tab.' : 'Account AutoSave is off. Local recovery continues independently.');
     if(value.state==='waiting'&&loaded&&!bindings.has(currentDocument)&&activeState()?.autosaveEnabled===true)status.textContent=(files.temporary ? 'Save this workbook once to enable AutoSave in this tab.' : 'Save this workbook once to enable account AutoSave. Local recovery continues independently.');
     if(value.state==='paused'&&value.reason)status.textContent=(files.temporary ? 'AutoSave paused: ' : 'Account AutoSave paused: ')+value.reason;
   }});
@@ -98,6 +112,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     accountAutosave.observe({identity:automaticIdentity(),version:state?.revision||'0',dirty:dirty(),
       eligible:loaded&&!nativeInvalidated&&!paused&&!stepHeld&&!pending()&&!needsCopy&&state?.autosaveEnabled===true&&state?.autosaveEligible===true,
       blocked:nativeInvalidated?loadError:needsCopy?'The recovered saved base changed; use Save As.':null});
+    refreshFileStatus(state);
   }
   async function automaticSave({identity,version,signal}){
     if(signal.aborted||disposed||nativeInvalidated)return {status:'paused',reason:'The editor is unavailable.'};
@@ -259,7 +274,9 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       await api().request('engine.execute',{command:'ui.hostSaveResult',params:{ticket:Number(id.slice('gridcraft-save-'.length)),outcome:'saved',path:destination},doc:Number(documentId)});check();
       if(message.documentSave){bindings.set(documentId,next);needsCopy=false;changed();}
       if(!automaticSaving)accountAutosave.confirmed({identity:automaticIdentity()});
-      status.textContent=(files.temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+destination;
+      const messageText=(files.temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+destination;
+      if(message.documentSave)showFileStatus(messageText);
+      else status.textContent=messageText;
       const result={status:'saved',path:destination,sha256:saved.sha256,committed:true,documentSave:message.documentSave};
       if(automaticSaving&&ordinary&&message.documentSave)automaticReceipts.set(result,{original,next,revision:message.revision});
       done.resolve(result);
@@ -364,7 +381,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           const bytes=opened.data instanceof Blob?new Uint8Array(await opened.data.arrayBuffer()):opened.data;check();
           const result=await openNative({command:'file.open',params:{path:resource.path,data:base64(bytes)}});check();
           if(!Number.isSafeInteger(result.id))throw Error('GridCraft did not identify the opened document.');
-          currentDocument=String(result.id);bindings.set(currentDocument,binding);status.textContent=(files.temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path;
+          currentDocument=String(result.id);bindings.set(currentDocument,binding);showFileStatus((files.temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path);
         }else if(imported){
           if(!validName(imported.name)||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX_FILE/3)*4)throw Error('Invalid document import.');
           await openNative({command:'file.open',params:{path:imported.name,data:imported.data,unsaved:true}});check();

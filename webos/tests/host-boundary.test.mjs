@@ -13,7 +13,7 @@ class Element extends EventTarget {
   querySelector(){return null;}
 }
 
-async function fixture({write,resource=null,authorize:policy,autosaveOptions={},acceptedRevision}={}){
+async function fixture({temporary=false,write,resource=null,authorize:policy,autosaveOptions={},acceptedRevision}={}){
   const origin='https://example.test',window=new EventTarget(),authority={},network={onLine:true};
   let frame,dirty=true,revision=1,next=0,nativeEligible=true,autosaveEnabled=true,nativePaused=false;const pending=new Map(),calls=[],writes=[];
   const state=()=>({hostDocumentVersion:1,hostOwnsDocuments:true,hostDocumentState:{active:'1',documents:[{id:'1',revision:String(revision),dirty,pendingSaves:pending.size,autosaveEligible:nativeEligible&&!nativePaused,autosaveEnabled}]}});
@@ -63,7 +63,7 @@ async function fixture({write,resource=null,authorize:policy,autosaveOptions={},
   await module.evaluate();
   const view=module.namespace.mount({instanceId:'view',sessionId:'session',profileId:'account-A',url:'/gridcraft/index.html',authority,resource,
     authorize:async(candidate,target)=>policy?policy(candidate,target):candidate===authority,
-    files:{check(){},async version(){return {sha256:'b'.repeat(64),acceptedRevision};},async read(){return {sha256:'b'.repeat(64),acceptedRevision,data:new Uint8Array([1])};},
+    files:{temporary,check(){},async version(){return {sha256:'b'.repeat(64),acceptedRevision};},async read(){return {sha256:'b'.repeat(64),acceptedRevision,data:new Uint8Array([1])};},
       async write(path,bytes,previous,options){writes.push({path,previous});return write?write(path,bytes,previous,options):{sha256:'a'.repeat(64)};}}});
   emit({type:'gridcraft:ready'});await view.ready;calls.length=0;
   const request=(command,args={},resourceId=view.fileBinding.snapshot().path||'draft:1')=>({instanceId:'view',sessionId:'session',documentId:'1',resourceId,command,args});
@@ -136,6 +136,7 @@ test('an edit during storage remains dirty after its earlier version is acknowle
   const save=f.view.execute(f.request('file.saveAs',{path:'Documents/Report.xlsx'}),f.authority);await waiting;
   await f.endpoint.request('ui.documentHost',{command:'test.edit'});release();await save;
   assert.equal((await f.view.inspect()).dirty,true);assert.equal(f.view.fileBinding.snapshot().path,'Documents/Report.xlsx');
+  assert.match(f.view.element.children[1].children[0].textContent,/^Unsaved changes/);
 });
 
 test('captured commands cannot be rebound while asynchronous authorization is pending',async t=>{
@@ -316,4 +317,51 @@ test('native pause eligibility changes do not invalidate a reviewed Discard clos
   discard.dispatchEvent(new Event('click'));assert.equal(await closing,true);
   await f.view.lifecycle.commitClose();
   assert.equal(f.calls.filter(c=>c.args.command==='ui.hostPause'&&c.args.params.paused).length,1);
+});
+
+for(const temporary of [false,true])test('a change after AutoSave cannot retain saved status in '+(temporary?'this tab':'an account'),async t=>{
+  const clock=virtualClock(),item=webcrypto.randomUUID(),pins=[];
+  const f=await fixture({temporary,resource:accountResource,autosaveOptions:clock.options,acceptedRevision:item+'.1',
+    write:async(path,bytes,previous,{previousRevision})=>{
+      pins.push(previousRevision);
+      return {sha256:previous,acceptedRevision:item+'.'+(pins.length+1)};
+    }});
+  t.after(()=>f.view.dispose());
+  const status=()=>f.view.element.children[1].children[0].textContent;
+  const saved=temporary?'Saved in this tab: ':'Saved to your account: ';
+  await clock.advance(10000);
+  assert.equal(status(),saved+accountResource.path);
+  await f.endpoint.request('ui.documentHost',{command:'test.edit'});await f.view.inspect();
+  await clock.advance(3250);
+  assert.match(status(),/^Unsaved changes/);
+  assert.match(status(),/AutoSave pending/);
+  await clock.advance(56749);
+  assert.equal(f.writes.length,1);
+  await clock.advance(1);
+  assert.deepEqual(pins,[item+'.1',item+'.2']);
+  assert.equal(status(),saved+accountResource.path);
+  assert.equal((await f.view.inspect()).dirty,false);
+});
+
+test('AutoSave off, manual save, and a failed conditional write retain distinct status',async t=>{
+  const clock=virtualClock();
+  let conflict=false;
+  const f=await fixture({resource:accountResource,autosaveOptions:clock.options,write:async()=>{
+    if(conflict)throw Object.assign(Error('Workbook changed on server'),{status:409});
+    return {sha256:'d'.repeat(64)};
+  }});
+  t.after(()=>f.view.dispose());
+  const status=()=>f.view.element.children[1].children[0].textContent;
+  const change=async(command,params={})=>{await f.endpoint.request('ui.documentHost',{command,params});await f.view.inspect();};
+  await clock.advance(10000);
+  await change('test.autosave',{enabled:false});await change('test.edit');
+  assert.match(status(),/AutoSave is off/);
+  await clock.advance(120000);assert.equal(f.writes.length,1);
+  await f.view.execute(f.request('file.save',{path:accountResource.path}),f.authority);
+  assert.equal(status(),'Saved to your account: '+accountResource.path);
+  await change('test.autosave',{enabled:true});await change('test.edit');
+  assert.match(status(),/^Unsaved changes/);
+  conflict=true;await clock.advance(60000);await change('test.edit');
+  assert.match(status(),/Workbook changed on server/);
+  assert.equal(f.writes.length,3);
 });
