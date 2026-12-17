@@ -25,6 +25,17 @@ def external(value, *, provider=False):
     return path
 
 
+def source_prefixes(env, target, fonts):
+    """Keep local user names and private checkout paths out of browser panic messages."""
+    home = Path.home()
+    roots = [(home, 'home'), (ROOT, 'source'), (target, 'target'), (Path(fonts), 'fonts'),
+             (Path(env.get('CARGO_HOME', home/'.cargo')), 'cargo'),
+             (Path(env.get('RUSTUP_HOME', home/'.rustup')), 'rustup')]
+    paths = {str(path.absolute()): name for path, name in roots}
+    # rustc chooses the last matching prefix. More specific roots come last.
+    return [f'--remap-path-prefix={path}=/webos/{paths[path]}' for path in sorted(paths, key=len)]
+
+
 def verify_inputs(fonts):
     pin=(ROOT/'webos/craft-fonts.rev').read_text().strip()
     if git(fonts,'rev-parse','HEAD')!=pin or git(fonts,'status','--porcelain'):
@@ -98,12 +109,13 @@ def main():
     env['RUSTC']=subprocess.check_output(['rustup','which','--toolchain',channel,'rustc'],env=env,text=True).strip()
     env['RUSTDOC']=subprocess.check_output(['rustup','which','--toolchain',channel,'rustdoc'],env=env,text=True).strip()
     env['RUSTC_WRAPPER']=env['RUSTC_WORKSPACE_WRAPPER']=''
+    env['CARGO_ENCODED_RUSTFLAGS']='\x1f'.join(source_prefixes(env, target, args.fonts))
     env.setdefault('CARGO_INCREMENTAL','1')
     env.pop('NO_COLOR', None)
     tools = {name: subprocess.check_output([name, '--version'], env=env, text=True).strip() for name in ['cargo', 'wasm-bindgen']}
     tools['rustc']=subprocess.check_output([env['RUSTC'],'--version'],env=env,text=True).strip()
     tools['rustcVerbose']=subprocess.check_output([env['RUSTC'],'--version','--verbose'],env=env,text=True).strip()
-    tools['buildConfiguration']={'jobs':args.jobs,'incremental':env['CARGO_INCREMENTAL'],
+    tools['buildConfiguration']={'jobs':args.jobs,'incremental':env['CARGO_INCREMENTAL'],'remapSourcePaths':True,
         'profileOverrides':{key:value for key,value in env.items() if key.startswith('CARGO_PROFILE_')},
         'sourceCargoConfigSHA256':hashlib.sha256((ROOT/'.cargo/config.toml').read_bytes()).hexdigest()}
     if tools['wasm-bindgen'] != 'wasm-bindgen 0.2.129':

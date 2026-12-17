@@ -10,6 +10,13 @@ spec.loader.exec_module(module)
 
 
 class InlineModuleTests(unittest.TestCase):
+    def test_source_prefixes_put_specific_remaps_after_parent(self):
+        base=Path.home()/'test'
+        flags=module.source_prefixes({'CARGO_HOME':base/'cargo'}, base/'target', base/'fonts')
+        self.assertEqual(flags[0],f'--remap-path-prefix={Path.home()}=/webos/home')
+        for name in ('cargo','target','fonts'):
+            self.assertIn(f'--remap-path-prefix={base/name}=/webos/{name}',flags)
+
     def test_declared_font_notices_are_copied_despite_nonstandard_filenames(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
