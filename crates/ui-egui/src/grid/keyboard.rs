@@ -51,10 +51,11 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     // Alt shortcuts type their character too on Windows and Linux (Alt+= sends Text("=")): once
     // a shortcut ran, that text must not start an edit over what it just did.
     let mut shortcut_ran = false;
-    for ev in events {
+    let mut events = events.into_iter();
+    while let Some(ev) = events.next() {
         // IME events are handled outside the match to keep this loop's complexity down. Any
         // non-commit IME event (preedit, delete-surrounding) falls through to `_ => {}` below.
-        if handle_ime_commit(app, &ev, shortcut_pressed, shortcut_ran) {
+        if handle_ime_commit(app, &ev, events.as_slice(), shortcut_pressed, shortcut_ran) {
             return;
         }
         match ev {
@@ -78,7 +79,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             // checkbox (#1951).
             egui::Event::Text(text) if text == " " && is_checkbox(sh, app) => {}
             egui::Event::Text(text) if text.chars().all(|c| !c.is_control()) && !text.is_empty() => {
-                seed_editor(app, text);
+                seed_editor(app, text, events.as_slice());
                 return;
             }
             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
@@ -170,8 +171,34 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     }
 }
 
+fn interrupts_typing(key: egui::Key, modifiers: egui::Modifiers) -> bool {
+    use egui::Key;
+    modifiers.command
+        || modifiers.ctrl
+        || modifiers.alt
+        || matches!(key, Key::Enter | Key::Tab | Key::Escape | Key::Backspace | Key::Delete | Key::Insert | Key::F2)
+        || matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown)
+}
+
 /// Open the in-cell editor with typed or committed text and put the caret after it.
-fn seed_editor(app: &mut SheetApp, text: String) {
+fn seed_editor(app: &mut SheetApp, mut text: String, remaining: &[egui::Event]) {
+    use egui::{Event, ImeEvent};
+    // The new TextEdit receives focus only after it is drawn. A slow repaint can queue several
+    // keystrokes before then. Keep that first run of text together, leaving Enter, navigation
+    // and other editing actions to the editor. Do not infer characters from key codes.
+    for event in remaining {
+        match event {
+            Event::Text(part) if !part.chars().any(char::is_control) => text.push_str(part),
+            Event::Ime(ImeEvent::Commit(part)) => text.push_str(part),
+            Event::Key { pressed: false, .. }
+            | Event::ModifiersChanged(_)
+            | Event::PointerMoved(_)
+            | Event::MouseMoved(_)
+            | Event::Ime(ImeEvent::Disabled) => {}
+            Event::Key { key, modifiers, .. } if !interrupts_typing(*key, *modifiers) => {}
+            _ => break,
+        }
+    }
     app.begin_edit(Some(text), false);
     if let Some(ed) = app.editor.as_mut() {
         ed.caret = ed.text.chars().count();
@@ -184,12 +211,12 @@ fn seed_editor(app: &mut SheetApp, text: String) {
 /// spelling and must not seed the editor. `Event::Ime` and `Event::Text` are mutually
 /// exclusive for one keystroke, so accepting a commit cannot double-insert a character.
 /// Returns whether the caller should stop handling this frame's events.
-fn handle_ime_commit(app: &mut SheetApp, ev: &egui::Event, shortcut_pressed: bool, shortcut_ran: bool) -> bool {
+fn handle_ime_commit(app: &mut SheetApp, ev: &egui::Event, remaining: &[egui::Event], shortcut_pressed: bool, shortcut_ran: bool) -> bool {
     let egui::Event::Ime(egui::ImeEvent::Commit(text)) = ev else { return false };
     if shortcut_pressed || shortcut_ran || text.is_empty() {
         return false;
     }
-    seed_editor(app, text.clone());
+    seed_editor(app, text.clone(), remaining);
     true
 }
 

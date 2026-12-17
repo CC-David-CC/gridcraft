@@ -141,3 +141,63 @@ fn ascii_text_still_seeds_editor_no_regression() {
     h.run_steps(2);
     assert_eq!(editor_text(&h).as_deref(), Some("abc"), "ASCII typing must still seed the editor");
 }
+
+fn key(key: egui::Key, pressed: bool) -> Event {
+    Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE }
+}
+
+/// A slow repaint can deliver a whole word as separate key and text events before the
+/// in-cell editor first gets focus. Pressing Enter in that frame still commits the whole word.
+#[test]
+fn split_typing_and_enter_commit_once_in_the_manually_selected_cell() {
+    use egui::Key;
+    let mut h = fixture();
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(0, 1));
+    let events = &mut h.input_mut().events;
+    for (letter, text) in [(Key::O, "O"), (Key::R, "r"), (Key::A, "a"), (Key::N, "n"), (Key::G, "g"), (Key::E, "e")] {
+        events.extend([key(letter, true), Event::Text(text.into()), key(letter, false)]);
+    }
+    events.extend([key(Key::Enter, true), key(Key::Enter, false)]);
+    h.run_steps(2);
+    assert!(h.state().editor.is_none());
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell": "B1"})).unwrap()["text"], "Orange");
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell": "A1"})).unwrap()["type"], "empty");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell": "B1"})).unwrap()["type"], "empty");
+}
+
+#[test]
+fn split_typing_preserves_spaces_and_caret_without_duplicating_the_next_frame() {
+    let mut h = fixture();
+    h.input_mut().events.extend([Event::Text("A".into()), Event::Text(" ".into()), Event::Text("B".into())]);
+    h.run_steps(2);
+    assert_eq!(editor_text(&h).as_deref(), Some("A B"));
+    h.input_mut().events.push(Event::Text("C".into()));
+    h.run_steps(2);
+    assert_eq!(editor_text(&h).as_deref(), Some("A BC"));
+}
+
+#[test]
+fn composed_text_and_following_typing_share_a_frame_without_inserting_the_preedit() {
+    let mut h = fixture();
+    h.input_mut().events.extend([
+        Event::Ime(ImeEvent::Preedit { text: "zh".into(), active_range_chars: None }),
+        Event::Ime(ImeEvent::Commit("张".into())),
+        Event::Text("!".into()),
+    ]);
+    h.run_steps(2);
+    let ed = h.state().editor.as_ref().unwrap();
+    assert_eq!(ed.text, "张!");
+    assert_eq!(ed.caret, ed.text.chars().count());
+}
+
+#[test]
+fn batched_typing_never_starts_an_edit_on_a_protected_cell() {
+    let mut h = fixture_with(protected_session("A1", None));
+    h.input_mut().events.extend([Event::Text("a".into()), Event::Text("b".into())]);
+    h.run_steps(2);
+    assert!(h.state().editor.is_none());
+    assert!(h.state().message.is_some());
+}
