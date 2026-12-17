@@ -13,7 +13,7 @@ class Element extends EventTarget {
   querySelector(){return null;}
 }
 
-async function fixture({write,resource=null,authorize:policy,autosaveOptions={}}={}){
+async function fixture({write,resource=null,authorize:policy,autosaveOptions={},acceptedRevision}={}){
   const origin='https://example.test',window=new EventTarget(),authority={},network={onLine:true};
   let frame,dirty=true,revision=1,next=0,nativeEligible=true,autosaveEnabled=true,nativePaused=false;const pending=new Map(),calls=[],writes=[];
   const state=()=>({hostDocumentVersion:1,hostOwnsDocuments:true,hostDocumentState:{active:'1',documents:[{id:'1',revision:String(revision),dirty,pendingSaves:pending.size,autosaveEligible:nativeEligible&&!nativePaused,autosaveEnabled}]}});
@@ -63,8 +63,8 @@ async function fixture({write,resource=null,authorize:policy,autosaveOptions={}}
   await module.evaluate();
   const view=module.namespace.mount({instanceId:'view',sessionId:'session',profileId:'account-A',url:'/gridcraft/index.html',authority,resource,
     authorize:async(candidate,target)=>policy?policy(candidate,target):candidate===authority,
-    files:{check(){},async version(){return {sha256:'b'.repeat(64)};},async read(){return {sha256:'b'.repeat(64),data:new Uint8Array([1])};},
-      async write(path,bytes,previous){writes.push({path,previous});return write?write(path,bytes,previous):{sha256:'a'.repeat(64)};}}});
+    files:{check(){},async version(){return {sha256:'b'.repeat(64),acceptedRevision};},async read(){return {sha256:'b'.repeat(64),acceptedRevision,data:new Uint8Array([1])};},
+      async write(path,bytes,previous,options){writes.push({path,previous});return write?write(path,bytes,previous,options):{sha256:'a'.repeat(64)};}}});
   emit({type:'gridcraft:ready'});await view.ready;calls.length=0;
   const request=(command,args={},resourceId=view.fileBinding.snapshot().path||'draft:1')=>({instanceId:'view',sessionId:'session',documentId:'1',resourceId,command,args});
   return {view,calls,writes,authority,request,pending,endpoint,frame,emit,network};
@@ -86,6 +86,26 @@ test('Save As adopts a confirmed binding and subsequent Save uses its server rev
   await f.view.execute(f.request('file.save',{path:result.path}),f.authority);
   assert.deepEqual(f.writes,[{path:result.path,previous:null},{path:result.path,previous:'a'.repeat(64)}]);
   assert.equal(f.pending.size,0);
+});
+
+test('a reused path with the same bytes does not open a different workbook',async()=>{
+  const version=webcrypto.randomUUID();
+  await assert.rejects(fixture({resource:{path:'D.xlsx',sha256:'b'.repeat(64),acceptedRevision:version+'.1'},
+    acceptedRevision:version+'.2'}),/changed before opening/);
+});
+
+test('a bound save checks and advances the file identity even for identical bytes',async t=>{
+  const version=webcrypto.randomUUID(), preconditions=[];
+  const f=await fixture({resource:{path:'Report.xlsx',sha256:'b'.repeat(64)},acceptedRevision:version+'.1',
+    write:async(path,bytes,previous,{previousRevision})=>{
+      preconditions.push(previousRevision);
+      return {sha256:previous,acceptedRevision:version+'.'+(preconditions.length+1)};
+    }});
+  t.after(()=>f.view.dispose());
+  for(let i=0;i<2;i++)await f.view.execute(f.request('file.save',{path:'Report.xlsx'}),f.authority);
+  assert.deepEqual(preconditions,[version+'.1',version+'.2']);
+  assert.equal(f.view.fileBinding.snapshot().acceptedRevision,version+'.3');
+  assert.equal(JSON.stringify(await f.view.inspect()).includes(version),false);
 });
 
 test('public document commands cannot impersonate a durable storage acknowledgement',async t=>{

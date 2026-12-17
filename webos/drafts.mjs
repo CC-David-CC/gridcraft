@@ -2,10 +2,12 @@
 import {createRecoveryStore, createRecoveryJournal} from '@webos/runtime/local-recovery';
 
 export function captureDraft(value) {
-  const path = value?.path, revision = value?.revision, snapshot = value?.snapshot;
+  const path = value?.path, revision = value?.revision, acceptedRevision = value?.acceptedRevision, snapshot = value?.snapshot;
   if (!(path === null || typeof path === 'string' && path.length > 0 && path.length <= 2048 &&
       !path.startsWith('/') && !path.endsWith('/') && !path.split('/').some(p => !p || p === '.' || p === '..' || /[\0\\]/.test(p))) ||
       !(revision === null || typeof revision === 'string' && /^[0-9a-f]{64}$/.test(revision)) ||
+      (acceptedRevision !== undefined && (!path || typeof acceptedRevision !== 'string' ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[1-9][0-9]{0,18}$/.test(acceptedRevision))) ||
       (path === null) !== (revision === null) || snapshot?.version !== 1 ||
       typeof snapshot.data !== 'string' || !snapshot.data.startsWith('eyJ') || !/^[A-Za-z0-9+/]*={0,2}$/.test(snapshot.data) || snapshot.data.length > Math.ceil(128 * 1024 * 1024 / 3) * 4 ||
       typeof snapshot.revision !== 'string' || snapshot.revision.length>20 || !/^[0-9]+$/.test(snapshot.revision)) {
@@ -13,7 +15,7 @@ export function captureDraft(value) {
   }
   // Only these explicit fields enter storage. No capability, password, token,
   // key, native UI preference or caller-supplied extra metadata is retained.
-  return {path, revision, snapshot:{version:1,data:snapshot.data,revision:snapshot.revision}};
+  return {path, revision, ...(acceptedRevision ? {acceptedRevision} : {}), snapshot:{version:1,data:snapshot.data,revision:snapshot.revision}};
 }
 
 export function createDraftStore(options) {

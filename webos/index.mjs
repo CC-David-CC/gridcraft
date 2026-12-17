@@ -1,10 +1,17 @@
 /** Same-origin view of the real GridCraft engine and shared account storage. */
 import './style.css';
 import {canonicalPath, createDialogs} from './dialogs.mjs';
+import {createChatEditor} from './chat-editor.mjs';
 import {accountAutosaveRetry,createAccountAutosave} from '@webos/runtime/account-autosave';
 const MAX_FILE = 128 * 1024 * 1024;
 const decimal = value => typeof value === 'string' && /^[0-9]+$/.test(value);
 const digest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+function identity(path, version) {
+  const {sha256,acceptedRevision} = version ?? {};
+  if (!digest(sha256) || (acceptedRevision !== undefined && (typeof acceptedRevision !== 'string' ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.[1-9][0-9]{0,18}$/.test(acceptedRevision)))) throw Error('Invalid file revision.');
+  return {path,sha256,...(acceptedRevision ? {acceptedRevision} : {})};
+}
 const validName = name => typeof name === 'string' && name.length > 0 && name.length <= 255 && !name.startsWith('.') && !/[\x00-\x1f/\\]/.test(name);
 const base64 = bytes => { const parts = []; for (let i = 0; i < bytes.length; i += 24576) { let text = ''; for (const value of bytes.subarray(i, i + 24576)) text += String.fromCharCode(value); parts.push(btoa(text)); } return parts.join(''); };
 
@@ -14,7 +21,7 @@ function operationFailureReason(error) {
   return message;
 }
 export function mount({instanceId, sessionId, resource = null, imported = null, template = 'blank', recoveryAsCopy = false, profileId = '', files, authority, authorize, recovery = null,
-  openFile, activateFile, newDocument, importDocument, closeView, displayName = '', url, signal: parentSignal}) {
+  openFile, activateFile, newDocument, importDocument, closeView, displayName = '', url, signal: parentSignal, registerChatEditor, manualInput}) {
   if (!instanceId || !sessionId || !files || typeof authorize !== 'function') throw TypeError('GridCraft requires explicit instance/session identity, Storage and authorization.');
   const source = new URL(url, location.href); if (source.origin !== location.origin) throw Error('This GridCraft integration requires same-origin trusted code.');
   source.searchParams.set('host', 'parent'); source.searchParams.set('author', displayName); source.searchParams.set('documentHost', '1'); source.searchParams.set('control','1');
@@ -29,7 +36,11 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   // complete current messages, including asynchronous failures and save results.
   const messageTitles = new MutationObserver(() => {status.title = status.textContent; recoveryStatus.title = recoveryStatus.textContent;});
   for (const node of [status, recoveryStatus]) messageTitles.observe(node, {childList:true, characterData:true, subtree:true});
-  let nativeDocument = null, nativeInvalidated = false, automaticSaving = false;
+  let nativeDocument = null, nativeInvalidated = false, automaticSaving = null;
+  // Serialize a single native chat step with the short save transaction.
+  // Never hold AutoSave between steps while chat is thinking.
+  let stepHeld = false, savedStep = null;
+  const automaticReceipts = new WeakMap();
   let disposed = false, phase = 'loading', loadError = '', currentDocument = null, nativeState = null, nativeFingerprint = '', lifecycleRevision = 0, loaded = false,
     readyResolve, readyReject, initializing = false, nativeReady = false, paused = false, lease = null, closeIntent = null, timer,
     recoveryState = recovery ? 'ready' : 'unavailable', needsCopy = false, deferredRecovery = false, checkpointTail = Promise.resolve(), checkpointSequence = 0, checkpointRunning = null, checkpointRequested = false, lastCheckpoint = Date.now(), commandPending = 0;
@@ -72,7 +83,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   const activeState = () => nativeState?.documents.find(document => document.id === currentDocument);
   const dirty = () => loaded && !!nativeState?.documents.some(document => document.dirty);
   const pending = () => pendingDocuments.size > 0 || !!nativeState?.documents.some(document => document.pendingSaves > 0) || commandPending > 0 || initializing || dialogs.active;
-  const bindingSnapshot = () => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, loaded});};
+  const bindingSnapshot = () => {const binding = bindings.get(currentDocument); return Object.freeze({documentId: currentDocument, path: binding?.path ?? null, revision: binding?.sha256 ?? null, ...(binding?.acceptedRevision && {acceptedRevision:binding.acceptedRevision}), loaded});};
   let lastBinding = '';
   const accountAutosave=createAccountAutosave({save:automaticSave,onState(value){
     if(disposed)return;
@@ -85,28 +96,39 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   function observeAutosave(){
     const state=activeState();
     accountAutosave.observe({identity:automaticIdentity(),version:state?.revision||'0',dirty:dirty(),
-      eligible:loaded&&!nativeInvalidated&&!paused&&!pending()&&!needsCopy&&state?.autosaveEnabled===true&&state?.autosaveEligible===true,
+      eligible:loaded&&!nativeInvalidated&&!paused&&!stepHeld&&!pending()&&!needsCopy&&state?.autosaveEnabled===true&&state?.autosaveEligible===true,
       blocked:nativeInvalidated?loadError:needsCopy?'The recovered saved base changed; use Save As.':null});
   }
   async function automaticSave({identity,version,signal}){
     if(signal.aborted||disposed||nativeInvalidated)return {status:'paused',reason:'The editor is unavailable.'};
+    let release;
     try {
       await refresh();check();
       if(automaticIdentity()!==identity||activeState()?.revision!==version)return {status:'busy'};
       if(!dirty())return {status:'unchanged'};
       if(paused||pending()||needsCopy||activeState()?.autosaveEnabled!==true||activeState()?.autosaveEligible!==true)return {status:'busy'};
       await checkpoint().catch(()=>{});check();
-      if(signal.aborted||automaticIdentity()!==identity||activeState()?.revision!==version)return {status:'busy'};
+      if(signal.aborted||stepHeld||paused||pending()||needsCopy||automaticIdentity()!==identity||
+         activeState()?.revision!==version||!activeState()?.autosaveEligible||!activeState()?.autosaveEnabled)return {status:'busy'};
       const binding=bindings.get(currentDocument);if(!binding)return {status:'busy'};
       if(!files.temporary && globalThis.navigator?.onLine===false)return {status:'retry',reason:'Browser reports offline; no account write was attempted.'};
-      automaticSaving=true;
+      const from=lifecycleRevision, generation=inputGeneration;
+      savedStep=null;
+      automaticSaving=new Promise(resolve=>{release=resolve;});
       const result=await nativeCommand('file.save',{path:binding.path,background:true});check();
       if(result?.autosave==='busy')return {status:'busy'};
+      const receipt=automaticReceipts.get(result), next=bindings.get(currentDocument);
+      if(chat&&!signal.aborted&&receipt?.original===binding&&receipt.next===next&&receipt.revision===version&&
+         identity===automaticIdentity()&&activeState()?.revision===String(BigInt(version)+1n)&&!dirty()&&!pending()&&
+         generation===inputGeneration&&binding.acceptedRevision&&next?.acceptedRevision){
+        savedStep={from,to:lifecycleRevision,revision:version,generation,
+          binding:JSON.stringify(binding),saved:JSON.stringify(next)};
+      }
       return result?.status==='saved'?{status:'saved'}:{status:'paused',reason:'The native save did not confirm persistence.'};
     } catch(error) {
       return accountAutosaveRetry(error)
         ?? {status:'paused',reason:operationFailureReason(error)};
-    } finally {automaticSaving=false;}
+    } finally {if(release){automaticSaving=null;release();}}
   }
   function publish(observers,value) {
     for(const listener of [...observers]){
@@ -138,8 +160,8 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     applyState(value.hostDocumentState); return value;
   }
   const target = () => ({instanceId,sessionId,documentId:currentDocument,resourceId:bindings.get(currentDocument)?.path || (currentDocument ? 'draft:'+currentDocument : null)});
-  const inspect = () => ({...target(),...bindingSnapshot(),phase,loadError,requestedPath:loaded?null:resource?.path??null,disposed,dirty:dirty(),pendingSaves:pendingDocuments.size,
-    documents:structuredClone(nativeState?.documents ?? []),files:[...bindings].map(([documentId,binding])=>({documentId,...binding})),recovery:recoveryState,needsCopy,autosave:accountAutosave.inspect()});
+  const inspect = () => ({...target(),path:bindings.get(currentDocument)?.path??null,revision:bindings.get(currentDocument)?.sha256??null,loaded,phase,loadError,requestedPath:loaded?null:resource?.path??null,disposed,dirty:dirty(),pendingSaves:pendingDocuments.size,
+    documents:structuredClone(nativeState?.documents ?? []),files:[...bindings].map(([documentId,{path,sha256}])=>({documentId,path,sha256})),recovery:recoveryState,needsCopy,autosave:accountAutosave.inspect()});
   function notify(error) {if (!disposed && error.name !== 'AbortError') status.textContent = operationFailureReason(error);}
   function reply(type, fields) {if (!disposed) frame.contentWindow.postMessage({type,...fields},location.origin);}
   function completion(id) {
@@ -173,7 +195,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           // in flight. Recapture instead of attaching old content to its new base.
           if(bindings.get(documentId)!==binding){checkpointRequested=true;continue;}
           recoveryNotice('writing','Updating local recovery…');
-          await recovery.write({path:binding?.path??null,revision:binding?.sha256??null,snapshot});check();written=true;
+          await recovery.write({path:binding?.path??null,revision:binding?.sha256??null,acceptedRevision:binding?.acceptedRevision,snapshot});check();written=true;
         }
         lastCheckpoint=Date.now();
       }while(checkpointRequested&&!disposed);
@@ -228,13 +250,19 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if(!/[.]xlsx$/i.test(destination))throw Error('GridCraft saves XLSX workbooks; choose an .xlsx filename.');
       if(needsCopy&&destination===original?.path)throw Error('The saved base changed or could not be verified. Use Save As to keep this recovered copy.');
       status.textContent=(files.temporary ? 'Saving in this tab…' : 'Saving to your account…');
-      const saved=await files.write(destination,new Blob([message.bytes]),destination===original?.path?original.sha256:null,{signal:abort.signal});serverConfirmed=true;check();
+      const base=destination===original?.path?original:null;
+      const options={signal:abort.signal,...(base?.acceptedRevision && {previousRevision:base.acceptedRevision})};
+      const saved=await files.write(destination,new Blob([message.bytes]),base?.sha256??null,options);serverConfirmed=true;check();
       if(!digest(saved?.sha256))throw Error('Server save confirmation is invalid.');
+      const next=identity(destination,saved);
+      if(base?.acceptedRevision&&!next.acceptedRevision)throw Error('Save did not confirm the new revision. Refresh Files before continuing.');
       await api().request('engine.execute',{command:'ui.hostSaveResult',params:{ticket:Number(id.slice('gridcraft-save-'.length)),outcome:'saved',path:destination},doc:Number(documentId)});check();
-      if(message.documentSave){bindings.set(documentId,{path:destination,sha256:saved.sha256});needsCopy=false;changed();}
+      if(message.documentSave){bindings.set(documentId,next);needsCopy=false;changed();}
       if(!automaticSaving)accountAutosave.confirmed({identity:automaticIdentity()});
       status.textContent=(files.temporary ? 'Saved in this tab: ' : 'Saved to your account: ')+destination;
-      done.resolve({status:'saved',path:destination,sha256:saved.sha256,committed:true,documentSave:message.documentSave});
+      const result={status:'saved',path:destination,sha256:saved.sha256,committed:true,documentSave:message.documentSave};
+      if(automaticSaving&&ordinary&&message.documentSave)automaticReceipts.set(result,{original,next,revision:message.revision});
+      done.resolve(result);
       void settleSave().then(()=>checkpoint()).catch(notify);
     }catch(error){
       if(serverConfirmed)error.outcome='unknown';
@@ -263,7 +291,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if(activateFile?.({path}))return {status:'activated',path};
     if(typeof openFile!=='function')throw Error('The Desktop account-open service is unavailable.');
     const version=await files.version(path);check();if(!digest(version.sha256))throw Error('Invalid account-file revision.');
-    return openFile({path,sha256:version.sha256});
+    return openFile(identity(path,version));
   }
   async function hostAction(command,params={}) {
     check();if(paused||!loaded)throw Error('GridCraft document is unavailable.');
@@ -307,7 +335,14 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       let draft=null;
       if(recovery){try{draft=await recovery.load();check();}catch(error){check();recoveryNotice('failed','Local recovery unavailable: '+error.message);}}
       if(draft){
-        let changedBase=false;if(draft.path){try{changedBase=(await files.version(draft.path)).sha256!==draft.revision;}catch{changedBase=true;}check();}
+        let changedBase=false;
+        if(draft.path){
+          try {
+            const current=identity(draft.path,await files.version(draft.path));
+            changedBase=current.sha256!==draft.revision||current.acceptedRevision!==draft.acceptedRevision;
+          } catch {changedBase=true;}
+          check();
+        }
         const choice=await dialogs.recover(draft.path,changedBase);check();
         if(!choice){deferredRecovery=true;phase='recovery';retryButton.textContent='Recover draft';retryButton.hidden=false;status.textContent='Local draft retained. Choose Recover draft to review it.';readyResolve();return;}
         deferredRecovery=false;
@@ -315,7 +350,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
           const initial=activeState();
           const result=await openNative({command:'document.restoreSnapshot',params:{version:draft.snapshot.version,data:draft.snapshot.data,expectedRevision:initial.revision,sourcePath:recoveryAsCopy?null:draft.path},doc:Number(currentDocument)});check();
           if(!Number.isSafeInteger(result.id)||result.saved!==false)throw Error('Invalid native recovery result.');
-          currentDocument=String(result.id);if(draft.path&&!recoveryAsCopy)bindings.set(currentDocument,{path:draft.path,sha256:draft.revision});needsCopy=changedBase&&!recoveryAsCopy;
+          currentDocument=String(result.id);if(draft.path&&!recoveryAsCopy)bindings.set(currentDocument,identity(draft.path,{sha256:draft.revision,acceptedRevision:draft.acceptedRevision}));needsCopy=changedBase&&!recoveryAsCopy;
           status.textContent=needsCopy?'Recovered local draft. The saved file changed or is unavailable; use Save As.':'Recovered local draft. Changes are not saved to your account.';
         } else {await recovery.clear();check();draft=null;}
       }
@@ -323,11 +358,13 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         if(resource){
           canonicalPath(resource.path);if(!resource.restore&&!digest(resource.sha256))throw Error('An exact account file identity and revision are required.');
           const opened=await files.read(resource.path);check();if(!digest(opened.sha256))throw Error('Invalid server file revision.');
-          if(!resource.restore&&opened.sha256!==resource.sha256)throw Error('This file changed before opening. Refresh Files and open it again.');
+          const binding=identity(resource.path,opened);
+          if(!resource.restore&&(binding.sha256!==resource.sha256||
+             resource.acceptedRevision!=null&&binding.acceptedRevision!==resource.acceptedRevision))throw Error('This file changed before opening. Refresh Files and open it again.');
           const bytes=opened.data instanceof Blob?new Uint8Array(await opened.data.arrayBuffer()):opened.data;check();
           const result=await openNative({command:'file.open',params:{path:resource.path,data:base64(bytes)}});check();
           if(!Number.isSafeInteger(result.id))throw Error('GridCraft did not identify the opened document.');
-          currentDocument=String(result.id);bindings.set(currentDocument,{path:resource.path,sha256:opened.sha256});status.textContent=(files.temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path;
+          currentDocument=String(result.id);bindings.set(currentDocument,binding);status.textContent=(files.temporary ? 'Opened in this tab: ' : 'Opened account file: ')+resource.path;
         }else if(imported){
           if(!validName(imported.name)||typeof imported.data!=='string'||imported.data.length>Math.ceil(MAX_FILE/3)*4)throw Error('Invalid document import.');
           await openNative({command:'file.open',params:{path:imported.name,data:imported.data,unsaved:true}});check();
@@ -408,7 +445,15 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     if(disposed||event.origin!==location.origin||event.source!==frame.contentWindow||!event.data||typeof event.data!=='object')return;
     const value=event.data;
     try{check();}catch(error){notify(error);return;}
-    if(value.type==='gridcraft:ready'&&!nativeReady){nativeDocument=frame.contentDocument;nativeReady=true;clearTimeout(startup);void initialize().catch(notify);}
+    if(value.type==='gridcraft:ready'&&!nativeReady){
+      nativeDocument=frame.contentDocument;
+      if(chat) {
+        for(const event of ['pointerdown','keydown','beforeinput','input','compositionstart','compositionend','paste','drop','cut','contextmenu']){
+          frame.contentWindow.addEventListener(event,()=>{inputGeneration++;manualInput?.();},{capture:true,signal:abort.signal});
+        }
+      }
+      nativeReady=true;clearTimeout(startup);void initialize().catch(notify);
+    }
     if(value.type==='gridcraft:save')void save(value);
     if(value.type==='gridcraft:document-state'){try{applyState(value);}catch(error){notify(error);}}
     if(value.type==='gridcraft:document-request'){
@@ -439,6 +484,66 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     messageTitles.disconnect();document.removeEventListener('visibilitychange',visibility);window.removeEventListener('pagehide',persist);listeners.clear();bindingListeners.clear();
     readyReject(new DOMException('Editor view closed.','AbortError'));for(const done of completions.values())done.reject(new DOMException('Editor view closed; verify any pending save before retrying.','AbortError'));
     frame.src='about:blank';frame.remove();element.remove();bindings.clear();
+  }
+  let inputGeneration=0;
+  const chat=!files.temporary&&typeof registerChatEditor==='function';
+  if(chat){
+    const available=()=>{
+      check();
+      if(!loaded||phase!=='ready'||paused||pending()||automaticSaving||needsCopy||
+         !activeState()?.autosaveEligible||!Number.isSafeInteger(Number(currentDocument))){
+        throw Error('Finish the active GridCraft edit or save, then ask again.');
+      }
+    };
+    const query=(command,params={})=>api().request('engine.execute',{command,params,doc:Number(currentDocument)});
+    registerChatEditor(createChatEditor({
+      authorize,
+      holdStep(){
+        check();
+        if(stepHeld)throw Error('Wait for the current step to finish.');
+        stepHeld=true;
+        observeAutosave();
+        return {settled:automaticSaving??Promise.resolve(),release(){
+          stepHeld=false;
+          if(!disposed)observeAutosave();
+        }};
+      },
+      savedStep:()=>savedStep,
+      generation:()=>{available();return inputGeneration;},
+      async state(){
+        available();
+        const generation=inputGeneration;
+        await refresh();
+        available();
+        const targetBefore=target(), binding=bindings.get(currentDocument), before=activeState();
+        const [workbook,history]=await Promise.all([query('document.inspect'),query('history.list')]);
+        await refresh();
+        available();
+        const sheet=workbook.sheets?.[workbook.activeSheet];
+        if(generation!==inputGeneration||currentDocument!==targetBefore.documentId||
+          bindings.get(currentDocument)!==binding||activeState().revision!==before.revision||!sheet){
+          throw Error('The workbook changed.');
+        }
+        const undo=history?.undo, redo=history?.redo;
+        if(history?.grouping!==false||!Array.isArray(undo)||!Array.isArray(redo))throw Error('Finish this group of changes first.');
+        return {...targetBefore,inputGeneration,revision:before.revision,binding:JSON.stringify(binding),
+          history:{depth:undo.length,label:undo[0]??null,redoDepth:redo.length,redo:redo[0]??null},
+          autosave:before.autosaveEnabled,sheet:sheet.name,visibility:sheet.visibility,protected:sheet.protected,
+          mode:workbook.mode,selection:workbook.selection,cell:workbook.activeCell};
+      },
+      async run(command,params,before){
+        available();
+        if(inputGeneration!==before.inputGeneration||currentDocument!==before.documentId||
+          activeState().revision!==before.revision||JSON.stringify(bindings.get(currentDocument))!==before.binding){
+          throw Error('The workbook changed.');
+        }
+        // Enter the command in the current turn. Do not acquire focus on behalf of chat.
+        if(command==='sheet.read')return query(command,params);
+        frame.inert=true;
+        try{return await nativeCommand(command,params);}
+        finally{if(!disposed&&!paused&&!nativeInvalidated)frame.inert=false;}
+      }
+    }));
   }
   if(parentSignal?.aborted)dispose();else parentSignal?.addEventListener('abort',dispose,{once:true});if(!disposed)frame.src=source.href;
   return Object.freeze({element,dispose,ready,execute,requestClose,lifecycle,

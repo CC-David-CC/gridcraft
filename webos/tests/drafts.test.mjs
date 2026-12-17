@@ -13,6 +13,12 @@ test('only the native snapshot, account path and confirmed base enter recovery s
   const value=draft('synthetic');value.token='not-for-storage';value.snapshot.password='not-for-storage';
   assert.deepEqual(captureDraft(value),draft('synthetic'));
 });
+test('a recovery snapshot preserves a valid accepted file revision only for a saved path',()=>{
+  const value={...draft('revision'),acceptedRevision:crypto.randomUUID()+'.7'};
+  assert.deepEqual(captureDraft(value),value);
+  assert.throws(()=>captureDraft({...value,path:null,revision:null}));
+  assert.throws(()=>captureDraft({...value,acceptedRevision:'invalid'}));
+});
 test('queued captures remain immutable and closing cannot resurrect an earlier write',async()=>{
   const s=store(),j=createDraftJournal({store:s}),value=draft('first');const first=j.write(value);value.snapshot.data=data('changed');
   await Promise.all([first,j.write(draft('second')),j.clear()]);
