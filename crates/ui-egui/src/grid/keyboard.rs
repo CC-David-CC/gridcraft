@@ -4,6 +4,8 @@ use super::menus::is_checkbox;
 use super::selection::add_mode_move;
 use super::{CellRef, Drag, SelectionMode, Sheet, SheetApp, json};
 
+pub(super) const GRID_KEYS: egui::EventFilter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+
 /// Whether something other than the grid owns the keyboard this frame: an editor, a dialog, a
 /// message, a menu or another focused widget. Kept out of [`keyboard`] to hold its complexity
 /// within the workspace limit.
@@ -37,9 +39,7 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
         resp.request_focus();
     }
     // The grid owns arrows, Tab and Escape (egui would otherwise move focus between widgets).
-    ctx.memory_mut(|m| {
-        m.set_focus_lock_filter(resp.id, egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true })
-    });
+    ctx.memory_mut(|m| m.set_focus_lock_filter(resp.id, GRID_KEYS));
     request_grid_ime(app, ctx, resp, geo, sh);
     let events = grid_events(app, ctx, sh);
     // A shortcut key that also types a character (Shift+Space sends Text(" ")) must not start an edit.
@@ -206,6 +206,12 @@ fn committed_text(event: &egui::Event) -> Option<&str> {
         egui::Event::Ime(egui::ImeEvent::Commit(part)) => Some(part),
         _ => None,
     }
+}
+
+pub(super) fn typed_after_click(events: &[egui::Event]) -> bool {
+    let mut input = events.iter().filter(|ev| !typing_noise(ev));
+    matches!(input.next(), Some(egui::Event::PointerButton { pressed: false, button: egui::PointerButton::Primary, .. }))
+        && input.next().and_then(committed_text).is_some_and(|s| !s.is_empty())
 }
 
 /// A new TextEdit gets focus only after it is drawn. Seed it with the first

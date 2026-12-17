@@ -313,3 +313,23 @@ fn tab_then_space_still_toggles_a_checkbox_without_replacing_it() {
     let sheet = h.state().session.active().unwrap().wb.active().unwrap();
     assert_eq!(sheet.value(CellRef::new(0, 1)), gridcraft_engine::core::Value::Bool(true));
 }
+
+#[test]
+fn click_and_two_values_before_repaint() {
+    use egui::{Key, Modifiers, PointerButton};
+    use gridcraft_ui_egui::grid::Geo;
+    let mut h = fixture();
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let pos = Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll).cell_rect(sheet, CellRef::new(0, 1)).center();
+    h.input_mut().events.extend([
+        Event::PointerMoved(pos),
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE },
+    ]);
+    type_and_commit(&mut h, "Café 123", Key::Tab);
+    type_and_commit(&mut h, "abc", Key::Enter);
+    h.run_steps(5);
+    let read = h.state_mut().run("sheet.read", json!({"range":"A1:C1","formatted":true})).unwrap();
+    assert_eq!(read["values"], json!([["", "Café 123", "abc"]]));
+}

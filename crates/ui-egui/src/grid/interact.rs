@@ -2,7 +2,7 @@ use gridcraft_engine::model::{ObjKind, ObjRef};
 
 use super::editor::validation_arrow;
 use super::geo::Geo;
-use super::keyboard::keyboard;
+use super::keyboard::{GRID_KEYS, keyboard};
 use super::menus::set_fill_tag;
 use super::selection::{add_mode_base, select_ranges};
 use super::tables::{is_filter_button, table_headings};
@@ -231,6 +231,16 @@ pub(super) fn interact(app: &mut SheetApp, ui: &mut egui::Ui, resp: &egui::Respo
     // Press: choose the interaction mode before pointer movement is applied.
     if resp.drag_started() || (primary_clicked && app.grid.drag == Drag::None) {
         handle_press(app, &input);
+        // A release and the typing that followed it can reach the same pass.
+        // Give the selected grid Tab immediately and handle that typing here,
+        // before the early return drops it. Never replay keys before a click.
+        if primary_clicked && app.grid.drag == Drag::Select && app.editor.is_none() && app.dialog.is_none() && app.message.is_none() {
+            ctx.memory_mut(|m| m.request_focus_with_filter(resp.id, GRID_KEYS));
+            crate::framework::host_canvas(&ctx, resp.id);
+            if ctx.input(|i| super::keyboard::typed_after_click(&i.events)) {
+                keyboard(app, &ctx, resp, geo, sh);
+            }
+        }
         return;
     }
 
