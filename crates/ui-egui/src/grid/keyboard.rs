@@ -53,10 +53,16 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
     let mut shortcut_ran = false;
     let mut events = events.into_iter();
     while let Some(ev) = events.next() {
-        // IME events are handled outside the match to keep this loop's complexity down. Any
-        // non-commit IME event (preedit, delete-surrounding) falls through to `_ => {}` below.
-        if handle_ime_commit(app, &ev, events.as_slice(), shortcut_pressed, shortcut_ran) {
-            return;
+        // Only finished text can open a cell editor. A shortcut or Space on a checkbox
+        // may also produce text, which must not overwrite the result of the key press.
+        if let Some(text) = committed_text(&ev) {
+            if shortcut_pressed || shortcut_ran || text.is_empty() || (text == " " && is_checkbox(sh, app)) {
+                continue;
+            }
+            if !seed_editor(app, ctx, text.to_owned(), &mut events) {
+                return;
+            }
+            continue;
         }
         match ev {
             egui::Event::Copy => {
@@ -72,16 +78,6 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
             // PRIMARY middle-click paste belongs to egui's TextEdit; the grid has no caret to
             // insert text at, so a middle click on a cell is deliberately not a paste.
             egui::Event::MiddleClickPaste { .. } => {}
-            egui::Event::Text(_) if shortcut_pressed || shortcut_ran => {}
-            // A space on a checkbox cell toggles it (the `Key::Space` arm below). The same key
-            // press also arrives as text, and typing text starts editing the cell -- so the cell
-            // toggled *and* opened an editor holding a space, which Enter then committed over the
-            // checkbox (#1951).
-            egui::Event::Text(text) if text == " " && is_checkbox(sh, app) => {}
-            egui::Event::Text(text) if text.chars().all(|c| !c.is_control()) && !text.is_empty() => {
-                seed_editor(app, text, events.as_slice());
-                return;
-            }
             egui::Event::Key { key, physical_key, pressed: true, modifiers: m, .. } => {
                 use egui::Key;
                 let Some(m) = selection_mode_key(app, sh, key, m) else { continue };
@@ -130,10 +126,14 @@ pub(super) fn keyboard(app: &mut SheetApp, ctx: &egui::Context, resp: &egui::Res
                         if m.alt || m.ctrl {
                             app.begin_edit(None, false);
                         } else {
+                            consume_press(ctx, &ev);
                             app.move_after_enter(if shift { -1 } else { 1 }, 0);
                         }
                     }
-                    Key::Tab => app.move_after_enter(0, if shift { -1 } else { 1 }),
+                    Key::Tab => {
+                        consume_press(ctx, &ev);
+                        app.move_after_enter(0, if shift { -1 } else { 1 });
+                    }
                     Key::F2 => app.begin_edit(None, false),
                     // With an object selected, Delete and Backspace delete it, not the cells.
                     Key::Delete if app.delete_selected_object() => {}
@@ -180,44 +180,76 @@ fn interrupts_typing(key: egui::Key, modifiers: egui::Modifiers) -> bool {
         || matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End | Key::PageUp | Key::PageDown)
 }
 
-/// Open the in-cell editor with typed or committed text and put the caret after it.
-fn seed_editor(app: &mut SheetApp, mut text: String, remaining: &[egui::Event]) {
-    use egui::{Event, ImeEvent};
-    // The new TextEdit receives focus only after it is drawn. A slow repaint can queue several
-    // keystrokes before then. Keep that first run of text together, leaving Enter, navigation
-    // and other editing actions to the editor. Do not infer characters from key codes.
-    for event in remaining {
-        match event {
-            Event::Text(part) if !part.chars().any(char::is_control) => text.push_str(part),
-            Event::Ime(ImeEvent::Commit(part)) => text.push_str(part),
-            Event::Key { pressed: false, .. }
-            | Event::ModifiersChanged(_)
-            | Event::PointerMoved(_)
-            | Event::MouseMoved(_)
-            | Event::Ime(ImeEvent::Disabled) => {}
-            Event::Key { key, modifiers, .. } if !interrupts_typing(*key, *modifiers) => {}
-            _ => break,
+/// The newly drawn editor also sees the frame's keys. Remove only the press
+/// we handled, since another Tab or Enter may belong to the next cell.
+fn consume_press(ctx: &egui::Context, event: &egui::Event) {
+    ctx.input_mut(|i| {
+        if let Some(index) = i.events.iter().position(|e| e == event) {
+            i.events.remove(index);
         }
+    });
+}
+
+/// Key releases and motion can separate the key press from its text event.
+fn typing_noise(event: &egui::Event) -> bool {
+    use egui::Event;
+    match event {
+        Event::Key { pressed: false, .. } | Event::ModifiersChanged(_) | Event::PointerMoved(_) | Event::MouseMoved(_) => true,
+        Event::Key { key, modifiers, .. } => !interrupts_typing(*key, *modifiers),
+        _ => false,
+    }
+}
+
+fn committed_text(event: &egui::Event) -> Option<&str> {
+    match event {
+        egui::Event::Text(part) if !part.chars().any(char::is_control) => Some(part),
+        egui::Event::Ime(egui::ImeEvent::Commit(part)) => Some(part),
+        _ => None,
+    }
+}
+
+/// A new TextEdit gets focus only after it is drawn. Seed it with the first
+/// run of typing, including plain Backspace corrections. Leave the last
+/// submission and shortcuts to the editor. Return true when the grid should
+/// handle another cell in this same frame, including its ordinary key bindings.
+fn seed_editor(app: &mut SheetApp, ctx: &egui::Context, mut text: String, events: &mut std::vec::IntoIter<egui::Event>) -> bool {
+    use egui::{Event, Key, Modifiers};
+    while let Some(event) = events.next() {
+        if typing_noise(&event) {
+            continue;
+        }
+        if let Some(part) = committed_text(&event) {
+            text.push_str(part);
+            continue;
+        }
+        let Event::Key { key, modifiers: Modifiers::NONE, .. } = event else { break };
+        if key == Key::Backspace {
+            consume_press(ctx, &event);
+            text.pop();
+            continue;
+        }
+        if !matches!(key, Key::Tab | Key::Enter) {
+            break;
+        }
+        let next = events.as_slice().iter().find(|ev| !typing_noise(ev)).and_then(committed_text);
+        if next.is_none_or(str::is_empty) {
+            break;
+        }
+        app.begin_edit(Some(text), false);
+        let Some(ed) = app.editor.as_mut() else { return false };
+        if key == Key::Tab && (ed.is_py_trigger() || !ed.autocomplete.is_empty()) {
+            return false;
+        }
+        ed.list_accept = true;
+        consume_press(ctx, &event);
+        let (dr, dc) = if key == Key::Tab { (0, 1) } else { (1, 0) };
+        return app.commit_edit(dr, dc, false, false) && app.message.is_none() && app.dialog.is_none();
     }
     app.begin_edit(Some(text), false);
     if let Some(ed) = app.editor.as_mut() {
         ed.caret = ed.text.chars().count();
     }
-}
-
-/// Seed the editor from a finished composition, if `ev` is one.
-///
-/// Only `ImeEvent::Commit` is finished text; a preedit is the input method's in-progress
-/// spelling and must not seed the editor. `Event::Ime` and `Event::Text` are mutually
-/// exclusive for one keystroke, so accepting a commit cannot double-insert a character.
-/// Returns whether the caller should stop handling this frame's events.
-fn handle_ime_commit(app: &mut SheetApp, ev: &egui::Event, remaining: &[egui::Event], shortcut_pressed: bool, shortcut_ran: bool) -> bool {
-    let egui::Event::Ime(egui::ImeEvent::Commit(text)) = ev else { return false };
-    if shortcut_pressed || shortcut_ran || text.is_empty() {
-        return false;
-    }
-    seed_editor(app, text.clone(), remaining);
-    true
+    false
 }
 
 /// Ask the OS to route keystrokes through the input method while the grid owns keyboard input.

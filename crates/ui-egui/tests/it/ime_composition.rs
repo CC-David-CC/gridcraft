@@ -201,3 +201,115 @@ fn batched_typing_never_starts_an_edit_on_a_protected_cell() {
     assert!(h.state().editor.is_none());
     assert!(h.state().message.is_some());
 }
+
+fn type_and_commit(h: &mut Harness, text: &str, end: egui::Key) {
+    let events = &mut h.input_mut().events;
+    events.extend(text.chars().map(|c| Event::Text(c.to_string())));
+    events.extend([key(end, true), key(end, false)]);
+}
+
+#[test]
+fn burst_numbers_and_formula_keep_all_characters() {
+    let mut h = fixture();
+    type_and_commit(&mut h, "123456", egui::Key::Enter);
+    h.run_steps(3);
+    type_and_commit(&mut h, "=A1+27", egui::Key::Enter);
+    h.run_steps(3);
+    let read = h.state_mut().run("sheet.read", json!({"range":"A1:A2", "formatted":true})).unwrap();
+    assert_eq!(read["values"], json!([["123456"], ["123483"]]));
+}
+
+#[test]
+fn burst_tab_and_enter_edit_successive_cells() {
+    let mut h = fixture();
+    type_and_commit(&mut h, "Apple", egui::Key::Tab);
+    type_and_commit(&mut h, "123", egui::Key::Enter);
+    h.run_steps(6);
+    let read = h.state_mut().run("sheet.read", json!({"range":"A1:B1", "formatted":true})).unwrap();
+    assert_eq!(read["values"], json!([["Apple", "123"]]));
+}
+
+#[test]
+fn burst_backspace_corrects_a_digit_before_enter() {
+    let mut h = fixture();
+    type_and_commit(&mut h, "129", egui::Key::Backspace);
+    type_and_commit(&mut h, "3", egui::Key::Enter);
+    h.run_steps(6);
+    let read = h.state_mut().run("sheet.read", json!({"range":"A1", "formatted":true})).unwrap();
+    assert_eq!(read["values"], json!([["123"]]));
+}
+
+#[test]
+fn tab_leaves_the_following_draft_open_and_backspace_removes_one_character() {
+    use egui::Key;
+    let mut h = fixture();
+    type_and_commit(&mut h, "A", Key::Tab);
+    h.input_mut().events.extend([
+        key(Key::B, true),
+        Event::Text("B".into()),
+        key(Key::B, false),
+        Event::Ime(ImeEvent::Commit("汉".into())),
+        key(Key::Backspace, true),
+        key(Key::Backspace, false),
+        Event::Text("2".into()),
+    ]);
+    h.run_steps(4);
+    assert_eq!(editor_text(&h).as_deref(), Some("B2"));
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(0, 1));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell":"A1"})).unwrap()["text"], "A");
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell":"B1"})).unwrap()["type"], "empty");
+}
+
+#[test]
+fn rejected_first_cell_never_redirects_the_rest_of_the_burst() {
+    let mut h = fixture_with(protected_session("A1", Some("B1")));
+    type_and_commit(&mut h, "locked", egui::Key::Tab);
+    type_and_commit(&mut h, "next", egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().editor.is_none());
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell":"A1"})).unwrap()["type"], "empty");
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell":"B1"})).unwrap()["type"], "empty");
+}
+
+#[test]
+fn tab_before_typing_is_not_a_submit_for_the_new_cell() {
+    use egui::Key;
+    let mut h = fixture();
+    h.input_mut().events.extend([key(Key::Tab, true), key(Key::Tab, false), Event::Text("next".into())]);
+    h.run_steps(3);
+    assert_eq!(editor_text(&h).as_deref(), Some("next"));
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(0, 1));
+}
+
+#[test]
+fn successive_commits_keep_native_undo_steps_and_tab_return_column() {
+    let mut h = fixture();
+    type_and_commit(&mut h, "A", egui::Key::Tab);
+    type_and_commit(&mut h, "B", egui::Key::Tab);
+    type_and_commit(&mut h, "C", egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().selection.active, CellRef::new(1, 0));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell":"C1"})).unwrap()["type"], "empty");
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell":"B1"})).unwrap()["text"], "B");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell":"B1"})).unwrap()["type"], "empty");
+    assert_eq!(h.state_mut().run("cell.get", json!({"cell":"A1"})).unwrap()["text"], "A");
+}
+
+#[test]
+fn tab_then_space_still_toggles_a_checkbox_without_replacing_it() {
+    use egui::Key;
+    let mut s = crate::support::blank_session();
+    s.execute("insert.checkbox", json!({"range": "B1"})).unwrap();
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    let mut h = fixture_with(s);
+    type_and_commit(&mut h, "A", Key::Tab);
+    h.input_mut().events.extend([key(Key::Space, true), Event::Text(" ".into()), key(Key::Space, false)]);
+    h.run_steps(3);
+    assert!(h.state().editor.is_none());
+    let sheet = h.state().session.active().unwrap().wb.active().unwrap();
+    assert_eq!(sheet.value(CellRef::new(0, 1)), gridcraft_engine::core::Value::Bool(true));
+}
