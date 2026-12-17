@@ -586,9 +586,9 @@ fn the_editor_fits_a_narrow_window() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let window = h.get_by_label_contains("Macro: Three").rect();
         assert!(screen.contains_rect(window), "the editor at {window:?} is outside the {size:?} window");
-        // The editor's own controls (Delete is left out: the ribbon has one too).
+        // The compact workbook toolbar also has a Save button behind this editor.
         for label in ["Add Step", "Duplicate", "Check", "Run", "Step", "Continue", "Run to Here", "Stop", "Details", "Inputs", "Output", "Save"] {
-            let r = h.get_by_label(label).rect();
+            let r = h.get_by_label_contains("Macro: Three").get_by_label(label).rect();
             assert!(screen.contains_rect(r), "{label} at {r:?} is outside the {size:?} window");
         }
     }
