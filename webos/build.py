@@ -141,6 +141,13 @@ def main():
     subprocess.run(['cargo','build','--locked','--offline','-p','gridcraft-web','--target','wasm32-unknown-unknown'],cwd=ROOT,env=env,check=True)
     output.mkdir(mode=0o700)
     subprocess.run(['wasm-bindgen','--target','web','--out-name','gridcraft','--out-dir',str(output),str(target/'wasm32-unknown-unknown/debug/gridcraft-web.wasm')],env=env,check=True)
+    # The browser advertises the reviewed subset of the native MCP catalog.
+    registry = subprocess.check_output(['cargo','run','--locked','--offline','--quiet',
+        '-p','gridcraft-mcp','--example','webos_registry'],cwd=ROOT,env=env)
+    entries = json.loads(registry)
+    if not entries or len({t['name'] for t in entries}) != len(entries):
+        raise ValueError('Invalid GridCraft registry')
+    (output/'mcp-tools.json').write_bytes(registry)
     for path in output.glob('*.d.ts'):
         path.unlink()
     for name in ['bootstrap.mjs','browser.css']:

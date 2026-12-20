@@ -114,8 +114,8 @@ pub fn start() {
                         }
                         bridge.post_ready();
                     }
-                    crate::api::install(&mut app, cc.egui_ctx.clone());
-                    Ok(Box::new(WebShell { app, inbox, bridge: app_bridge, prefs, profile }))
+                    let writer = crate::api::install(&mut app, cc.egui_ctx.clone());
+                    Ok(Box::new(WebShell { app, writer, inbox, bridge: app_bridge, prefs, profile }))
                 }),
             )
             .await;
@@ -168,6 +168,7 @@ fn query_param(key: &str) -> Option<String> {
 }
 
 struct WebShell {
+    writer: crate::api::WriterQueue,
     app: SheetApp,
     inbox: Inbox,
     bridge: Option<crate::host::Bridge>,
@@ -202,6 +203,7 @@ impl eframe::App for WebShell {
             });
         }
         self.app.logic(ctx);
+        self.writer.poll(&mut self.app, ctx);
         self.app.close_path(ctx);
         // Store changed preferences straight away: a reload or closed tab runs no exit code (#1562).
         let changed = self.prefs.changed(&self.app);

@@ -72,13 +72,15 @@ mod web {
 
     /// Give the app its control queue and put `window.gridcraft` on the page. An existing
     /// `window.gridcraft` keeps the functions it already has.
-    pub fn install(app: &mut SheetApp, ctx: egui::Context) {
+    pub fn install(app: &mut SheetApp, ctx: egui::Context) -> super::WriterQueue {
+        let (writer, pending_writer) = channel::<ControlRequest>();
         let (queue, requests) = channel::<ControlRequest>();
         app.control_rx = Some(requests);
         let request: Request = Rc::new(move |method, params| {
             let (control, reply) = ControlRequest::new(method, params);
             let mut pending = Pending { reply, state: control.state.clone(), answered: false };
-            if queue.send(control).is_err() {
+            let channel = if control.method == "webos.gridcraft" { &writer } else { &queue };
+            if channel.send(control).is_err() {
                 pending.answered = true;
                 return Box::pin(async { json!({"ok": false, "error": "the app is not running"}) });
             }
@@ -95,6 +97,7 @@ mod web {
         if let Err(e) = Rc::new(PageApi::new(APP, Methods::default(), request)).install() {
             log::warn!("couldn't install window.{APP}: {e:?}");
         }
+        super::WriterQueue { pending: pending_writer, cursor: Default::default() }
     }
 
     async fn sleep(ms: i32) {
@@ -147,5 +150,79 @@ mod tests {
         assert_eq!(waiting.poll(), None);
         drop(control);
         assert_eq!(waiting.poll().and_then(|r| r["ok"].as_bool()), Some(false), "the app went away");
+    }
+}
+
+/// The page can abandon a pending request. Acquire the registered grant only
+/// at the frame that will execute it, with no await between check and command.
+#[cfg(target_arch = "wasm32")]
+pub struct WriterQueue {
+    pending: Receiver<ControlRequest>,
+    cursor: gridcraft_mcp::webos::Writer,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WriterQueue {
+    pub fn poll(&mut self, app: &mut gridcraft_ui_egui::SheetApp, ctx: &egui::Context) {
+        while let Ok(req) = self.pending.try_recv() {
+            if !req.take() {
+                continue;
+            }
+            let result = match self.commit(app, &req.params) {
+                Ok(result) => json!({"ok":true,"result":result}),
+                Err(error) => json!({"ok":false,"error":error}),
+            };
+            let _ = req.reply.send(result);
+            ctx.request_repaint();
+        }
+    }
+
+    fn commit(&mut self, app: &mut gridcraft_ui_egui::SheetApp, params: &Value) -> Result<Value, String> {
+        use wasm_bindgen::{JsCast, JsValue};
+        if let Some(owner) = params["release"].as_str() {
+            if self.cursor.release(owner) {
+                app.grid.agent_selection = None;
+            }
+            return Ok(Value::Null);
+        }
+        let encoded = params["instruction"].as_str().filter(|s| s.len() <= 32768).ok_or("Missing instruction.")?;
+        let packet: Value = serde_json::from_str(encoded).map_err(|_| "Invalid instruction.")?;
+        let owner = packet["owner"].as_str().ok_or("Writer missing.")?;
+        let state = app.host_state();
+        let active = &state["hostDocumentState"]["documents"][0];
+        let doc = app.session.active().ok_or("Workbook closed.")?;
+        let index = doc.wb.active_sheet();
+        let sheet = doc.wb.sheet(index).ok_or("Sheet closed.")?;
+        if state["hostOwnsDocuments"] != true
+            || active["autosaveEligible"] != true
+            || active["id"] != packet["documentId"]
+            || active["revision"] != packet["revision"]
+            || packet["sheetIndex"] != index
+            || packet["sheet"] != sheet.name.as_str()
+            || sheet.is_protected()
+            || format!("{:?}", sheet.visibility) != "Visible"
+        {
+            return Err("Workbook or sheet changed.".into());
+        }
+        let win = web_sys::window().ok_or("Window closed.")?;
+        let gate = js_sys::Reflect::get(&win, &JsValue::from_str("__webosGridGrant"))
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+            .ok_or("Writer closed.")?;
+        if gate.call1(&JsValue::UNDEFINED, &JsValue::from_str(encoded)).ok().and_then(|r| r.as_bool()) != Some(true) {
+            return Err("Expired GridCraft request.".into());
+        }
+        let name = packet["name"].as_str().ok_or("Missing tool.")?;
+        let args = &packet["arguments"];
+        if name == "save_workbook" {
+            let path = args["path"].as_str().ok_or("Choose an XLSX file.")?;
+            return app.run(if doc.path.as_deref() == Some(path) { "file.save" } else { "file.saveAs" }, json!({"path":path}));
+        }
+        let key = (doc.uid, index, sheet.name.to_string());
+        let response = self.cursor.apply(&mut app.session, owner, name, args)?;
+        if response["isError"] == false && (name == "select" || (name == "execute_command" && args["command"] == "selection.set")) {
+            app.grid.agent_selection = Some((key.0, key.1, key.2, self.cursor.selection().current()));
+        }
+        Ok(response)
     }
 }

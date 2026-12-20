@@ -16,11 +16,13 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
 mod backend;
 mod headless;
 mod server;
 mod tools;
+pub mod webos;
 
 pub use backend::Backend;
 pub use headless::Headless;
@@ -33,5 +35,5 @@ mod tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod folder_confinement_tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod agents_tests;

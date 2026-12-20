@@ -130,6 +130,25 @@ pub(crate) fn paint_selection(input: SelectionPaintInput<'_>) {
     if active_here && sel.ranges.len() > 1 {
         p.rect_stroke(active, 0.0, Stroke::new(1.0, t.sel_border), StrokeKind::Inside);
     }
+    // A two-tone dashed border is visible even over a filled cell. Keep
+    // the human cursor and fill handle available when the selections overlap.
+    #[cfg(target_arch = "wasm32")]
+    if let Some((uid, index, name, target)) = &app.grid.agent_selection
+        && app.session.active().is_some_and(|d| d.uid == *uid && d.wb.active_sheet() == *index)
+        && name == &sh.name
+        && range_in_pane(*target, rows, cols)
+    {
+        let area = geo.range_rect(sh, *target).shrink(2.5);
+        if area.is_positive() && area.intersects(p.clip_rect()) {
+            p.rect_stroke(area, 0.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Middle);
+            p.extend(egui::Shape::dashed_line(
+                &[area.left_top(), area.right_top(), area.right_bottom(), area.left_bottom(), area.left_top()],
+                Stroke::new(2.0, Color32::from_rgb(68, 33, 127)),
+                6.0,
+                4.0,
+            ));
+        }
+    }
     // Fill handle (bottom-right of the current area).
     if app.editor.is_none() && range_in_pane(RangeRef::cell(sel.current().end), rows, cols) {
         let h = Rect::from_center_size(outline.right_bottom(), vec2(6.0, 6.0));

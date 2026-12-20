@@ -243,6 +243,7 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     }
     throw Error('The server confirmed this save, but GridCraft has not applied its result yet. Keep this window open.');
   }
+  let writerSave=null;
   async function save(message) {
     const id=message.id,documentId=message.documentId;
     if(typeof id!=='string'||!/^gridcraft-save-[0-9]+$/.test(id)){status.textContent='Refused a save without its completion identity.';return;}
@@ -250,6 +251,12 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
     try {
       check();
       if(!loaded||!decimal(documentId)||documentId!==currentDocument||!decimal(message.revision)||!validName(message.name)||!(message.bytes instanceof ArrayBuffer)||message.bytes.byteLength>MAX_FILE||typeof message.saveAs!=='boolean'||typeof message.documentSave!=='boolean'||!['file.save','file.saveAs'].includes(message.operation))throw Error('Invalid identified GridCraft save.');
+      const writer=writerSave;
+      if(writer){
+        if(await writer.ticket!==id||writer.documentId!==documentId||writer.revision!==message.revision||!message.documentSave)
+          throw Error('Save ticket changed.');
+        writer.verify();
+      }
       const original=bindings.get(documentId),resourceId=original?.path||'draft:'+documentId;
       if(await authorize(authority,{instanceId,sessionId,documentId,operation:message.operation,resourceId})!==true)throw Error('Save is not authorized.');
       check();if((bindings.get(documentId)?.path||'draft:'+documentId)!==resourceId)throw Error('Document resource changed during save authorization.');
@@ -261,13 +268,28 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
       if(ordinary) {
         if(destination!==null&&destination!==original.path&&destination!==original.path.split('/').at(-1))throw Error('Save target differs from the confirmed account file.');
         destination=original.path;
-      } else if(!destination){destination=await dialogs.path(original?.path||'Documents/'+message.name);check();if(destination===null){const e=Error('Save cancelled.');e.outcome='cancelled';throw e;}}
+      } else if(!destination&&writer)throw Error('Missing XLSX path.');
+      else if(!destination){destination=await dialogs.path(original?.path||'Documents/'+message.name);check();if(destination===null){const e=Error('Save cancelled.');e.outcome='cancelled';throw e;}}
       if(!/[.]xlsx$/i.test(destination))throw Error('GridCraft saves XLSX workbooks; choose an .xlsx filename.');
       if(needsCopy&&destination===original?.path)throw Error('The saved base changed or could not be verified. Use Save As to keep this recovered copy.');
       status.textContent=(files.temporary ? 'Saving in this tab…' : 'Saving to your account…');
       const base=destination===original?.path?original:null;
       const options={signal:abort.signal,...(base?.acceptedRevision && {previousRevision:base.acceptedRevision})};
+      let hash;
+      if(writer){
+        if(destination!==writer.destination)throw Error('Save destination changed.');
+        const bytes=await crypto.subtle.digest('SHA-256',message.bytes);
+        hash=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+        writer.verify();
+      }
       const saved=await files.write(destination,new Blob([message.bytes]),base?.sha256??null,options);serverConfirmed=true;check();
+      if(writer){
+        writer.verify();
+        const current=await files.version(destination,{signal:abort.signal});
+        writer.verify();
+        if(!saved?.acceptedRevision||hash!==saved.sha256||current.sha256!==hash||
+           current.acceptedRevision!==saved.acceptedRevision)throw Error('Save receipt changed.');
+      }
       if(!digest(saved?.sha256))throw Error('Server save confirmation is invalid.');
       const next=identity(destination,saved);
       if(base?.acceptedRevision&&!next.acceptedRevision)throw Error('Save did not confirm the new revision. Refresh Files before continuing.');
@@ -505,6 +527,12 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
   let inputGeneration=0;
   const chat=!files.temporary&&typeof registerChatEditor==='function';
   if(chat){
+    const cursor=document.createElement('output');
+    cursor.className='webos-gridcraft-agent';
+    cursor.setAttribute('aria-live','polite');
+    cursor.setAttribute('aria-atomic','true');
+    statusBar.append(cursor);
+    let marked;
     const available=()=>{
       check();
       if(!loaded||phase!=='ready'||paused||pending()||automaticSaving||needsCopy||
@@ -545,8 +573,67 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         if(history?.grouping!==false||!Array.isArray(undo)||!Array.isArray(redo))throw Error('Finish this group of changes first.');
         return {...targetBefore,inputGeneration,revision:before.revision,binding:JSON.stringify(binding),
           history:{depth:undo.length,label:undo[0]??null,redoDepth:redo.length,redo:redo[0]??null},
-          autosave:before.autosaveEnabled,sheet:sheet.name,visibility:sheet.visibility,protected:sheet.protected,
+          autosave:before.autosaveEnabled,sheetIndex:workbook.activeSheet,sheet:sheet.name,visibility:sheet.visibility,protected:sheet.protected,
           mode:workbook.mode,selection:workbook.selection,cell:workbook.activeCell};
+      },
+      mark(owner,sheet,range){
+        marked=owner;
+        cursor.textContent='Agent selection on '+sheet+' at '+range;
+      },
+      release(owner){
+        if(marked===owner){marked=null;cursor.textContent='';}
+        if(!disposed&&!nativeInvalidated){
+          try{void api().request('webos.gridcraft',{release:owner}).catch(()=>{});}catch{}
+        }
+      },
+      async issue(owner,call,before,active){
+        const {documentId,revision,sheetIndex,sheet}=before;
+        const win=frame.contentWindow;
+        const verify=()=>{
+          check();active();
+          if(win!==frame.contentWindow||currentDocument!==documentId||before.inputGeneration!==inputGeneration||
+             JSON.stringify(bindings.get(documentId))!==before.binding)throw Error('Workbook changed.');
+        };
+        const saving=call.name==='save_workbook';
+        let destination,resolveTicket;
+        if(saving){
+          const path=call.arguments.path;
+          if(path!==undefined&&!path.startsWith('/workspace/'))throw Error('Choose a workspace file.');
+          destination=canonicalPath(path===undefined?bindings.get(documentId)?.path:path.slice(11));
+          if(!/\.xlsx$/i.test(destination))throw Error('Choose an XLSX file.');
+          call.arguments={path:destination};
+        }
+        const instruction=JSON.stringify({...call,owner,documentId,revision,sheetIndex,sheet});
+        let admitted=false;
+        const gate=value=>{
+          if(value!==instruction||admitted||win.__webosGridGrant!==gate)return false;
+          verify();available();
+          if(activeState().revision!==revision)return false;
+          admitted=true;
+          if(saving)writerSave={verify,documentId,revision,destination,ticket:new Promise(r=>{resolveTicket=r;})};
+          return true;
+        };
+        if(writerSave||Object.hasOwn(win,'__webosGridGrant'))throw Error('Another writer is busy.');
+        Object.defineProperty(win,'__webosGridGrant',{value:gate,configurable:true});
+        try{
+          const result=await api().request('webos.gridcraft',{instruction});
+          if(!admitted)throw Error('Unconfirmed GridCraft command.');
+          if(!saving)return result;
+          if(!Number.isSafeInteger(result?.pendingSave))throw Error('Missing save ticket.');
+          const id='gridcraft-save-'+result.pendingSave;
+          resolveTicket(id);
+          const receipt=await completion(id).promise;
+          await settleSave();
+          if(!receipt.documentSave||receipt.path!==destination||!receipt.committed||
+             bindings.get(documentId)?.sha256!==receipt.sha256)throw Error('Unconfirmed GridCraft save.');
+          return {status:'saved',savedPath:destination,revision:activeState().revision,
+            binding:JSON.stringify(bindings.get(documentId)),isError:false,
+            content:[{type:'text',text:JSON.stringify({saved:true,path:'/workspace/'+destination})}]};
+        }finally{
+          resolveTicket?.(null);
+          if(saving&&admitted)writerSave=null;
+          if(!disposed&&win.__webosGridGrant===gate)delete win.__webosGridGrant;
+        }
       },
       async run(command,params,before){
         available();

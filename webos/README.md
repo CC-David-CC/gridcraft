@@ -125,3 +125,58 @@ WEBOS_RUNTIME_SOURCE=/inputs/runtime node --import ./webos/tests/register-runtim
 WEBOS_RUNTIME_SOURCE=/inputs/runtime node --import ./webos/tests/register-runtime.mjs --test webos/tests/drafts.test.mjs
 PYTHONDONTWRITEBYTECODE=1 python3 webos/tests/test_build.py
 ```
+
+## Linked workbook MCP
+
+The application supplies `gridcraftServer(appServer, tools, api)` from
+`webos/mcp.mjs`. The assembly registers this provider as `gridcraft`.
+Native MCP uses local names such as `save_workbook`. Grouped clients use
+`mcp__gridcraft` with that local name. A flat transport uses
+`mcp__gridcraft__save_workbook`. The reviewed browser descriptors come from
+the native registry, including its types, target fields and annotations.
+Build the catalog from the checkout used for the workbook engine.
+
+```sh
+cargo run --locked --offline --quiet -p gridcraft-mcp --example webos_registry
+```
+
+The package builder writes this output to `mcp-tools.json`. The assembly must
+supply the shared validator and writer bridge, including support for arrays
+of allowed schema types and null cells. Register only the generated tools.
+The existing generic chat review commands retain their confirmation flow.
+Keyboard and menu commands keep their usual behavior.
+
+| Existing review command | Native MCP equivalent |
+| --- | --- |
+| grid-read-cells | read_range |
+| grid-set-cell | set_cell |
+| grid-set-cells | write_range |
+| grid-format-cells | format_range |
+| grid-select-cells | select |
+| grid-history | undo and redo |
+
+The browser exposes 18 of the desktop provider's 23 tools. The other five
+are insert_chart, create_table, sort_range, filter and screenshot. Before
+exposing another operation, qualify its targeting, effect and result on the
+browser engine, then update the app's capability check and tests. The host
+and QCodex read the new descriptors without maintaining separate menus.
+
+The terminal owns a link to one visible, unprotected sheet. A numeric target
+identifies the linked desktop window only. Each instruction is checked
+against the account session, workbook, sheet and revision at execution.
+A human edit requires a fresh read before another change. The independent
+selection has a dashed outline and a live text label. Neither moves keyboard
+focus. Undo and redo share the workbook history. Explicit ranges accept up
+to 256 cells. Formulas are limited to arithmetic and basic range aggregates.
+
+Opening requires an exact XLSX path under `/workspace`. A new destination
+uses a create-only write. An ordinary save uses the verified version. The
+host checks the native save ticket, content digest and account receipt before
+acknowledging the save. Save As retires the original link. When a result is
+unknown, check Files and reopen the intended revision before any further edit.
+Never automatically replay a mutation.
+
+The in-tree tests use original synthetic cells and temporary grants. Run the
+WebOS tests above including `webos/tests/mcp.test.mjs` and the native tests
+with `cargo test --locked -p gridcraft-mcp`. A local test does not establish
+signed gateway or live account compatibility.

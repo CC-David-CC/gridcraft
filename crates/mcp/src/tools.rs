@@ -107,8 +107,16 @@ const BORDER_PRESETS: &[&str] = &[
 ];
 
 /// Tools that don't act on one workbook, so they take no `window`/`doc` target.
-const UNTARGETED: &[&str] =
-    &["list_commands", "list_functions", "list_windows", "new_workbook", "open_workbook", "screenshot", craft_control::agents::FOLDERS_TOOL];
+const UNTARGETED: &[&str] = &[
+    "list_commands",
+    "list_functions",
+    "list_windows",
+    "new_workbook",
+    "open_workbook",
+    "screenshot",
+    #[cfg(not(target_arch = "wasm32"))]
+    craft_control::agents::FOLDERS_TOOL,
+];
 
 /// All tools, in `tools/list` order. Tools that act on a workbook take an optional `window` or
 /// `doc` id (from list_windows) and default to the active window.
@@ -403,6 +411,7 @@ fn base_tool_definitions() -> Vec<Value> {
             ),
             true,
         ),
+        #[cfg(not(target_arch = "wasm32"))]
         tool(craft_control::agents::FOLDERS_TOOL, "Agent folders", craft_control::agents::FOLDERS_TOOL_DESCRIPTION, obj(json!({}), &[]), true),
     ]
 }
@@ -665,6 +674,7 @@ fn dispatch(b: &mut dyn Backend, name: &str, a: &Args) -> Result<Value, String> 
         "redo" => exec(b, "edit.redo", pick(a, &["steps"])),
         "screenshot" => screenshot(b, a),
         "list_functions" => exec(b, "formulas.functions", pick(a, &["search", "category"])),
+        #[cfg(not(target_arch = "wasm32"))]
         craft_control::agents::FOLDERS_TOOL => b.call(crate::agents::FOLDERS_METHOD, json!({})),
         other => Err(format!("unknown tool `{other}`")),
     }

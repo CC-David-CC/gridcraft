@@ -129,7 +129,83 @@ function plan(id, args, state) {
     details:'GridCraft interprets numbers, dates and formulas as if you typed them.'}};
 }
 
-export function createChatEditor({state, authorize, run, generation, holdStep, savedStep}) {
+// Validate the browser subset before native dispatch, including calls through
+// execute_command. No implicit keyboard selection or sheet-qualified addresses.
+function validateTool(name,a,s) {
+  const only=(...keys)=>ensure(a && typeof a==='object' && !Array.isArray(a) &&
+    Object.keys(a).every(k=>keys.includes(k)));
+  const box=()=>rectangle(a.range,256);
+  const cell=v=>{ensure(typeof v==='string');return point(v);};
+  const flag=v=>ensure(v===undefined||typeof v==='boolean');
+  const query=v=>ensure(v===undefined||ordinary(v)&&v.length<=80);
+  switch(name){
+    case 'execute_command': {
+      only('command','params');
+      const p=a.params===undefined?{}:a.params;
+      ensure(typeof a.command==='string'&&p&&typeof p==='object'&&!Array.isArray(p));
+      const alias=new Map([
+        ['document.inspect','inspect_workbook'],['sheet.read','read_range'],
+        ['selection.set','select'],['range.setValues','write_range'],
+        ['cell.set','set_cell'],['cell.get','get_cell'],['edit.undo','undo'],['edit.redo','redo'],
+        ['formulas.functions','list_functions'],['formulas.evaluate','evaluate_formula']
+      ]).get(a.command);
+      if(alias)return validateTool(alias,p,s);
+      const kind=a.command.split('.')[1];
+      ensure(['home.bold','home.italic','home.underline','home.numberFormat'].includes(a.command));
+      const key=kind==='numberFormat'?'format':'on';
+      ensure(Object.keys(p).length===2&&Object.hasOwn(p,key)&&Object.hasOwn(p,'range'));
+      return validateTool('format_range',{range:p.range,[kind]:p[key]},s);
+    }
+    case 'inspect_workbook': only();break;
+    case 'read_range':
+      only('range','formatted','formulas','sheet');box();
+      ensure(a.sheet===undefined||a.sheet===s.sheet);flag(a.formatted);flag(a.formulas);break;
+    case 'get_cell': only('cell');cell(a.cell);break;
+    case 'set_cell': only('cell','input');cell(a.cell);
+      if(!Number.isFinite(a.input)&&typeof a.input!=='boolean')valueOf(a.input,cell(a.cell));break;
+    case 'write_range': {
+      only('range','values','parse');flag(a.parse);
+      const {first,height,width}=box(), rows=a.values;
+      ensure(Array.isArray(rows)&&Array.isArray(rows[0])&&rows[0].length>0&&rows.length*rows[0].length<=256);
+      ensure(!a.range.includes(':')||(rows.length===height&&rows[0].length===width));
+      ensure(first.row+rows.length<=1048577&&first.col+rows[0].length<=16385);
+      rows.forEach((row,y)=>{
+        ensure(Array.isArray(row)&&row.length===rows[0].length);
+        row.forEach((v,x)=>{
+          if(v===null||Number.isFinite(v)||typeof v==='boolean'||v==='')return;
+          valueOf(v,{row:first.row+y,col:first.col+x});
+        });
+      });
+      break;
+    }
+    case 'select': {
+      only('range','active');
+      const {first,last}=box();
+      if(a.active!==undefined){
+        const p=cell(a.active);
+        ensure(p.row>=first.row&&p.row<=last.row&&p.col>=first.col&&p.col<=last.col);
+      }
+      break;
+    }
+    case 'format_range':
+      only('range','bold','italic','underline','numberFormat');box();
+      ensure(Object.keys(a).length>1);
+      for(const key of ['bold','italic','underline'])flag(a[key]);
+      ensure(a.numberFormat===undefined||['General','0','0.00','0%','0.00%','#,##0.00','"$"#,##0.00','$#,##0.00'].includes(a.numberFormat));
+      break;
+    case 'list_commands': only('search');query(a.search);break;
+    case 'list_functions': only('search','category');query(a.search);query(a.category);ensure(a.search||a.category);break;
+    case 'undo':case 'redo': only('steps');ensure(a.steps===undefined||a.steps===1);break;
+    case 'evaluate_formula':
+      only('formula','cell');ensure(ordinary(a.formula));
+      valueOf(a.formula.startsWith('=')?a.formula:'='+a.formula,a.cell?cell(a.cell):{row:0,col:0});break;
+    case 'save_workbook': only('path');ensure(a.path===undefined||ordinary(a.path)&&/^\/workspace\/.+\.xlsx$/i.test(a.path));break;
+    default:ensure(false);
+  }
+  return name;
+}
+
+export function createChatEditor({state, authorize, run, generation, holdStep, savedStep, issue, mark, release}) {
   const capture = async () => {
     const s = await state();
     ensure(s && s.mode==='Ready' && s.visibility==='Visible' && ordinary(s.sheet) && s.sheet.length<=31);
@@ -158,8 +234,62 @@ export function createChatEditor({state, authorize, run, generation, holdStep, s
       (undo?after.history.redo:after.history.label)===label);
     return {stamp:after.stamp,result:{status:undo?'undone':'redone'}};
   }
+  const consumed=new WeakSet();
+  async function openWriter(signal,attached,firstCheck){
+    const owner=crypto.randomUUID();
+    let previous=await capture(),busy=false,refreshRequired=false;
+    firstCheck();
+    ensure(!previous.protected);
+    signal.throwIfAborted();
+    signal.addEventListener('abort',()=>release?.(owner),{once:true});
+    const same=s=>['instanceId','sessionId','documentId','resourceId','sheetIndex','sheet'].every(k=>s[k]===previous[k])&&!s.protected;
+    return Object.freeze({
+      async write(id,input,candidate,check){
+        ensure(id==='gridcraft-mcp'&&candidate&&!consumed.has(candidate)&&!busy);
+        consumed.add(candidate);
+        const active=()=>{signal.throwIfAborted();ensure(attached());check();};
+        active();
+        const call=structuredClone(input), hold=holdStep();
+        busy=true;
+        try{
+          await hold.settled;
+          const before=await capture();
+          active();
+          const {instanceId,sessionId,documentId,resourceId}=before;
+          ensure(await authorize(candidate,{instanceId,sessionId,documentId,resourceId,operation:id})===true);
+          active();
+          ensure(same(before));
+          const tool=validateTool(call.name,call.arguments,before);
+          const read=['get_cell','read_range','inspect_workbook'].includes(tool);
+          if(!read&&(refreshRequired||before.revision!==previous.revision||before.binding!==previous.binding)){
+            refreshRequired=true;
+            return {status:'document-changed',applied:false};
+          }
+          ensure(generation()===before.inputGeneration);
+          const result=await issue(owner,call,before,active);
+          if(result?.status==='saved'){
+            previous={...before,revision:result.revision,binding:result.binding};
+            return result;
+          }
+          const after=await capture();
+          active();
+          ensure(same(after)&&after.inputGeneration===before.inputGeneration&&before.binding===after.binding);
+          if(read)ensure(after.revision===before.revision);
+          ensure(Array.isArray(result?.content));
+          if(!result.isError){
+            previous=after;refreshRequired=false;
+            if(tool==='select'){
+              const range=call.name==='select'?call.arguments.range:call.arguments.params.range;
+              mark?.(owner,before.sheet,range);
+            }
+          }
+          return result;
+        }finally{busy=false;hold.release();}
+      }
+    });
+  }
   return {
-    commands,generation,holdStep,
+    commands,generation,holdStep,...(issue?{openWriter}:{}),
     async afterAutosave(stamp,from,to) {
       const save=savedStep?.(), previous=JSON.parse(stamp);
       ensure(save && save.from===from && save.to===to && from<to && previous.autosave===true &&

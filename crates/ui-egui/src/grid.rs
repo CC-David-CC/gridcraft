@@ -308,6 +308,9 @@ pub struct ListPickerItems {
 
 #[derive(Default)]
 pub struct GridState {
+    /// The linked editor draws its own cursor. Never persist it in the workbook.
+    #[cfg(target_arch = "wasm32")]
+    pub agent_selection: Option<(u64, usize, String, RangeRef)>,
     /// The active sheet's line positions and outlines, kept with a weak reference to the sheet
     /// they were built from: while it still upgrades to the very sheet shown, the sheet hasn't
     /// changed (every change goes through `Arc::make_mut`, which moves or copies a sheet that

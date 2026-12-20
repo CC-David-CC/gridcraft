@@ -18,3 +18,12 @@
     overflow-wrap: anywhere;
   }
 }
+
+.webos-gridcraft-agent:not(:empty) {
+  color: #44217f;
+  background: white;
+  border-inline-start: .25rem dashed currentColor;
+  padding-inline: .5rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
