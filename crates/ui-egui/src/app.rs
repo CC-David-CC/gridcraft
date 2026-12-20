@@ -292,8 +292,12 @@ impl SheetApp {
             self.run_framework_dialogs(ui);
         }
         self.flush_viewport_commands(&ctx);
-        // Requests are admitted in `logic`, for the root viewport, so only its pass issues them.
-        if ctx.viewport_id() == egui::ViewportId::ROOT {
+        // The root drains in logic. Immediate children have their own layout
+        // and viewport callback, and only run their UI pass.
+        if self.shots.in_flight() {
+            if self.native_windows && ctx.viewport_id() != egui::ViewportId::ROOT {
+                control::drain_screenshots(self, &ctx);
+            }
             control::issue_screenshots(self, &ctx);
         }
         if !ctx.input(|i| i.focused) {

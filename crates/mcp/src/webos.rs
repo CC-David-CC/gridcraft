@@ -27,6 +27,13 @@ pub fn catalog() -> Value {
             "get_cell" => "Read one explicit A1 cell on the linked sheet.",
             "set_cell" => "Set one explicit A1 cell on this sheet to a number, boolean, short text or supported formula.",
             "evaluate_formula" => "Evaluate same-sheet arithmetic or SUM, AVERAGE, MIN, MAX or COUNT on one rectangle.",
+            "sort_range" => "Sort an explicit rectangle by column letters. Use A for ascending or B desc for descending.",
+            "filter" => {
+                "Filter a rectangle including its header by column letter. Provide values or clear:true. Use the existing filter range when present."
+            }
+            "create_table" => "Create a table from a rectangle with a header row.",
+            "insert_chart" => "Insert a chart from a rectangle with headers on the linked sheet.",
+            "screenshot" => "Save a PNG of the linked GridCraft view to a new /workspace path. Never overwrites an existing file.",
             _ => return false,
         };
         t["description"] = json!(description);
@@ -40,6 +47,32 @@ pub fn catalog() -> Value {
         }
         if t["name"] == "new_workbook" {
             t["inputSchema"]["properties"] = json!({});
+        }
+        let png = t["name"] == "screenshot";
+        match t["name"].as_str() {
+            Some("sort_range") => {
+                t["inputSchema"]["required"] = json!(["range", "keys", "header"]);
+                t["inputSchema"]["properties"]["keys"]["items"] =
+                    json!({"type":"string","description":"Column letter with optional asc or desc suffix, e.g. B desc"});
+            }
+            Some("filter") => {
+                t["inputSchema"]["required"] = json!(["range", "column"]);
+                if let Some(props) = t["inputSchema"]["properties"].as_object_mut() {
+                    props.remove("custom");
+                    props.remove("top");
+                }
+            }
+            Some("create_table") => {
+                t["inputSchema"]["properties"]["header"]["enum"] = json!([true]);
+                t["inputSchema"]["properties"]["style"]["enum"] = json!(["TableStyleLight9", "TableStyleMedium2"]);
+            }
+            Some("insert_chart") => {
+                t["inputSchema"]["properties"]["type"]["enum"] = json!(["column", "bar", "line", "pie"]);
+                if let Some(props) = t["inputSchema"]["properties"].as_object_mut() {
+                    props.remove("subtype");
+                }
+            }
+            _ => {}
         }
         let props = &mut t["inputSchema"]["properties"];
         if let Some(range) = props.get_mut("range") {
@@ -55,7 +88,7 @@ pub fn catalog() -> Value {
             format["enum"] = json!(["General", "0", "0.00", "0%", "0.00%", "#,##0.00", "\"$\"#,##0.00", "$#,##0.00"]);
         }
         if let Some(path) = props.get_mut("path") {
-            path["description"] = json!("Exact /workspace path to an XLSX account file.");
+            path["description"] = json!(if png { "New /workspace path ending in .png." } else { "Exact /workspace path to an XLSX account file." });
         }
         true
     });
@@ -124,18 +157,32 @@ impl Writer {
                 | "format_range"
                 | "undo"
                 | "redo"
+                | "sort_range"
+                | "filter"
+                | "insert_chart"
+                | "create_table"
                 | "list_functions"
         ) {
             return Err("Unsupported linked tool.".into());
         }
-        let doc = session.active_mut().ok_or("Workbook closed.")?;
         if self.owner != owner {
             self.owner = owner.to_owned();
             self.selection = Selection::default();
         }
+        if name == "filter" {
+            let state = session.run("document.inspect", json!({}))?;
+            let index = state["activeSheet"].as_u64().ok_or("No active sheet.")? as usize;
+            if let Some(range) = state["sheets"][index]["autofilter"].as_str()
+                && !range.is_empty()
+                && range != args["range"]
+            {
+                return Err("Select the current filter range.".into());
+            }
+        }
+        let doc = session.active_mut().ok_or("Workbook closed.")?;
         let human = std::mem::replace(&mut doc.selection, self.selection.clone());
         let saved = doc.sheet_selections.clone();
-        let result = call_tool(&mut Linked(session), name, args).to_value();
+        let result = call_tool(&mut Linked(session, name), name, args).to_value();
         let doc = session.active_mut().ok_or("Workbook closed.")?;
         self.selection = std::mem::replace(&mut doc.selection, human);
         doc.sheet_selections = saved;
@@ -143,7 +190,7 @@ impl Writer {
     }
 }
 
-struct Linked<'a>(&'a mut Session);
+struct Linked<'a>(&'a mut Session, &'a str);
 
 impl Backend for Linked<'_> {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
@@ -163,7 +210,12 @@ impl Backend for Linked<'_> {
         } else {
             (method, params.clone())
         };
-        if !supported(id) || p.get("window").is_some() || p.get("doc").is_some() {
+        // The reviewed tools enter via native validation. Do not widen execute_command.
+        let dedicated = matches!(
+            (self.1, id),
+            ("filter", "data.filterBy") | ("sort_range", "data.sort") | ("insert_chart", "insert.chart") | ("create_table", "insert.table")
+        );
+        if (!supported(id) && !dedicated) || p.get("window").is_some() || p.get("doc").is_some() {
             return Err("Unsupported command for a linked sheet.".into());
         }
         let result = self.0.run(id, p)?;
@@ -193,7 +245,7 @@ mod tests {
         let native = tool_definitions();
         let browser = catalog();
         let tools = browser.as_array().expect("catalog");
-        assert_eq!(tools.len(), 18);
+        assert_eq!(tools.len(), native.len());
         for tool in tools {
             let original = native.iter().find(|t| t["name"] == tool["name"]).expect("registered");
             let properties = &original["inputSchema"]["properties"];
@@ -220,7 +272,7 @@ mod tests {
         let bad = json!({"command":"file.new"});
         assert_eq!(writer.apply(&mut session, "one", "execute_command", &bad).expect("refused")["isError"], true);
         assert!(writer.apply(&mut session, "one", "get_cell", &json!({"cell":"A1","doc":1})).is_err());
-        assert!(writer.apply(&mut session, "one", "filter", &json!({})).is_err());
+        assert!(writer.apply(&mut session, "one", "unregistered", &json!({})).is_err());
         assert_eq!(session.active().expect("open").selection.a1(), "H4");
         assert!(!writer.release("old"));
         assert_eq!(writer.selection().a1(), "B2");

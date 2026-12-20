@@ -155,11 +155,26 @@ Keyboard and menu commands keep their usual behavior.
 | grid-select-cells | select |
 | grid-history | undo and redo |
 
-The browser exposes 18 of the desktop provider's 23 tools. The other five
-are insert_chart, create_table, sort_range, filter and screenshot. Before
-exposing another operation, qualify its targeting, effect and result on the
-browser engine, then update the app's capability check and tests. The host
-and QCodex read the new descriptors without maintaining separate menus.
+The browser advertises all 23 registered desktop names. Browser arguments are
+scoped to the linked sheet. Sort by column letters with an explicit header
+flag and range. Filter exact values or clear a column in that filter range.
+Tables support header rows and two styles. Charts support column, bar, line
+and pie. The app's capability tests require a decision for each new tool.
+The host and QCodex discover the generated descriptors automatically.
+
+For `screenshot`, pass a new path such as `/workspace/Documents/Chart.png`.
+The app captures the linked GridCraft view, checks the original sheet, binding,
+revision and keyboard input, and verifies the Files digest and accepted
+revision. Only the PNG path and dimensions go back to chat. Check Files if an
+acknowledgment is lost. A second write cannot replace an existing PNG.
+
+For native Linux multi-window testing, fetch the locked dependencies first
+and run `tools/build-native-capture` with the pinned fonts and a fresh
+`CARGO_TARGET_DIR`. Use both binaries in `native-capture/debug` under that
+directory. The pinned eframe WGPU renderer skips screenshot callbacks in
+immediate child windows. This build applies the small renderer fix to a
+private source copy until the dependency can be updated. Ordinary Cargo
+builds still have the renderer limitation. WebAssembly needs no renderer patch.
 
 The terminal owns a link to one visible, unprotected sheet. A numeric target
 identifies the linked desktop window only. Each instruction is checked

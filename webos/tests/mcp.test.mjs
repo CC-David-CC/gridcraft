@@ -113,3 +113,38 @@ test('the native registry drives the namespace and only the linked window can re
   assert.equal((await dispatch('future_tool',{},'a',signal)).result.isError,true);
   assert.deepEqual(calls,[{name:'future_tool',link:'a',args:{example:1},request}]);
 });
+
+test('bound table, chart, sorting and filter arguments to the linked rectangle',async()=>{
+  const f=setup();
+  for(const [name,args] of [
+    ['filter',{range:'A1:B4',column:'C',values:['a']}],
+    ['filter',{range:'A1:B4',column:'B',clear:true,values:['a']}],
+    ['filter',{column:'A',clear:true}],
+    ['sort_range',{range:'B2:C5',keys:['A'],header:true}],
+    ['sort_range',{range:'A1:B4',keys:['A','A desc'],header:false}],
+    ['sort_range',{range:'A1:B4',keys:['A backwards'],header:true}],
+    ['insert_chart',{range:'A1:B4',type:'column',at:'Sheet2!C1'}],
+    ['create_table',{range:'A1:B4',style:'Other'}],
+    ['execute_command',{command:'data.sort',params:{keys:['A']}}],
+  ])await assert.rejects(f.write(name,args));
+  assert.equal(f.calls.length,0);
+  await f.write('sort_range',{range:'A1:B4',keys:['A desc','B'],header:true});
+  await f.write('filter',{range:'A1:B4',column:'A',values:['a','c']});
+  assert.deepEqual(f.marks[0].slice(1),['Sheet1','A1:B4']);
+  assert.equal(f.sheet.selection,'H4');
+});
+
+test('capture requires a fresh one-use grant, a stable sheet and an explicit workspace PNG',async()=>{
+  const f=setup(), token=f.grant(), args={path:'/workspace/Documents/shot.png'};
+  for(const path of ['shot.png','/workspace/../shot.png','/workspace/.private/p.png','/workspace/a.xlsx','/workspace//a.png'])
+    await assert.rejects(f.write('screenshot',{path}));
+  await f.write('screenshot',args,token);
+  await assert.rejects(f.write('screenshot',args,token));
+  f.sheet.revision='2';
+  assert.equal((await f.write('screenshot',args)).applied,false);
+  assert.equal(f.calls.length,1);
+  await f.write('get_cell',{cell:'A1'});
+  f.delay(()=>f.control.abort());
+  await assert.rejects(f.write('screenshot',args));
+  assert.equal(f.calls.length,2);
+});

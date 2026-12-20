@@ -277,6 +277,8 @@ pub(super) struct Shot {
     /// The active document (`DocState::uid`) at admission. A queued capture is never rebound to a
     /// document that became active later.
     pub(super) document: Option<u64>,
+    /// One workbook can have multiple views with different scroll and selection.
+    pub(super) window: Option<u64>,
     /// Monotonic geometry epoch at issuance; any later change rejects the image.
     pub(super) epoch: u64,
     /// Physical size expected at issuance; `None` while the window has no capturable size.
@@ -294,6 +296,8 @@ pub(super) struct Shot {
 pub struct Shots {
     pub(super) token: u64,
     pub(super) requests: Vec<Shot>,
+    pub(crate) windows: std::collections::HashMap<u64, egui::ViewportId>,
+    pub(crate) child_geometry: std::collections::HashMap<egui::ViewportId, (CaptureGeometry, u64)>,
 }
 
 impl Shots {
@@ -339,6 +343,9 @@ pub(super) fn reject_shot(reply: Sender<ControlResponse>, token: u64, message: i
 /// last UI pass is stale. Tests and embedders that never call the hook fall back to egui's current
 /// input; that fallback is only used when no raw frame was seen.
 pub(crate) fn current_capture_geometry(app: &SheetApp, ctx: &egui::Context) -> CaptureGeometry {
+    if app.native_windows && ctx.viewport_id() != egui::ViewportId::ROOT {
+        return CaptureGeometry::current(ctx);
+    }
     if app.capture_geometry_from_raw { app.capture_geometry.unwrap_or_else(|| CaptureGeometry::current(ctx)) } else { CaptureGeometry::current(ctx) }
 }
 
@@ -348,6 +355,14 @@ pub(crate) fn current_capture_geometry(app: &SheetApp, ctx: &egui::Context) -> C
 /// logic-only tick the viewport info can be newer than the last UI pass, and the epoch must
 /// change together with the geometry or a valid image would be retried against its own epoch.
 pub(crate) fn note_capture_geometry(app: &mut SheetApp, geometry: CaptureGeometry) -> u64 {
+    if app.native_windows && geometry.viewport_id != egui::ViewportId::ROOT {
+        let (previous, epoch) = app.shots.child_geometry.entry(geometry.viewport_id).or_insert((geometry, 0));
+        if *previous != geometry {
+            *previous = geometry;
+            *epoch = epoch.wrapping_add(1);
+        }
+        return *epoch;
+    }
     if app.capture_geometry != Some(geometry) {
         app.capture_geometry = Some(geometry);
         app.capture_epoch = app.capture_epoch.wrapping_add(1);
@@ -408,6 +423,15 @@ pub fn issue_screenshots(app: &mut SheetApp, ctx: &egui::Context) {
     for i in 0..len {
         let (issued, ready_at, settle_pass) = {
             let r = &app.shots.requests[i];
+            // Other native windows draw in this same frame. They must never
+            // advance the target window's settle counter or consume its reply.
+            if app.native_windows && r.viewport_id != current_viewport {
+                continue;
+            }
+            if r.window.is_some() && r.window != app.session.active_window() {
+                failures.push((i, SCREENSHOT_DOCUMENT_CHANGED.into()));
+                continue;
+            }
             (r.issued, r.ready_at, r.settle_pass)
         };
         if issued || discard || settle_pass == Some(pass) {
@@ -521,6 +545,31 @@ pub fn drain_screenshots(app: &mut SheetApp, ctx: &egui::Context) {
     let current_viewport = ctx.viewport_id();
     let mut i = 0;
     while i < app.shots.requests.len() {
+        let r = &app.shots.requests[i];
+        if let Some(window) = r.window {
+            if current_viewport != egui::ViewportId::ROOT && current_viewport != r.viewport_id {
+                i += 1;
+                continue;
+            }
+            if app.session.active_window() != Some(window) || r.document != active_document {
+                reject_shot_at(app, i, SCREENSHOT_DOCUMENT_CHANGED);
+                continue;
+            }
+            if app.shots.windows.get(&window) != Some(&r.viewport_id) {
+                reject_shot_at(app, i, SCREENSHOT_VIEWPORT_CHANGED);
+                continue;
+            }
+            // The root owns expiry even when a minimized child stops drawing.
+            // Only a fresh pass in the matching child may accept its pixels.
+            if current_viewport != r.viewport_id {
+                if now >= r.deadline {
+                    reject_shot_at(app, i, "screenshot timeout: the requested window was not drawn");
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+        }
         match drain_action(app, i, now, current_geometry, epoch, active_document, current_viewport) {
             DrainAction::Keep => i += 1,
             DrainAction::Remove(reply) => finish_shot(app, i, reply),

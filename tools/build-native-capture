@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Build against the reviewed egui pin plus the immediate-viewport fix in an
+# isolated Cargo home. Run cargo fetch --locked first. Never patch the input.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+cache=$(realpath "${CARGO_HOME:-$HOME/.cargo}")
+output=${CARGO_TARGET_DIR:-"$PWD/target"}/native-capture
+if [[ -e "$output" ]]; then
+    echo "Use a new CARGO_TARGET_DIR so an unpatched renderer cannot be reused." >&2
+    exit 1
+fi
+mkdir -p "$output"
+private=$(mktemp -d)
+trap 'rm -rf -- "$private"' EXIT
+export CARGO_HOME="$private" CARGO_TARGET_DIR="$output"
+# Retain the registry cache. Checkouts, Git objects, and build products are private.
+ln -s "$cache/registry" "$private/registry"
+cp -aL --reflink=auto "$cache/git" "$private/git"
+dirs=("$private"/git/checkouts/egui-*/b977090)
+[[ ${#dirs[@]} == 1 && $(git -C "${dirs[0]}" rev-parse HEAD) == b9770908e0f304896f9658d239a7b29cf8af1564 ]]
+source_file="${dirs[0]}/crates/eframe/src/native/wgpu_integration.rs"
+check_hash() { printf '%s  %s\n' "$1" "$source_file" | sha256sum --check --status; }
+check_hash 4dc351306528cc8efa09e2f05e15a0963266ec941908689d5aa62fddb817a1fe
+git -C "${dirs[0]}" apply "$PWD/tools/eframe-immediate-capture.patch"
+patched=82787e7c0179c807ecbe330ce6f25d4f11247efe3cc631d9a235571d01effb9d
+check_hash "$patched"
+cargo build --locked --offline -p gridcraft-cli -p gridcraft "$@"
+check_hash "$patched"
+echo "Verified native renderer in $output"

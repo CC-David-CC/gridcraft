@@ -193,6 +193,48 @@ function validateTool(name,a,s) {
       for(const key of ['bold','italic','underline'])flag(a[key]);
       ensure(a.numberFormat===undefined||['General','0','0.00','0%','0.00%','#,##0.00','"$"#,##0.00','$#,##0.00'].includes(a.numberFormat));
       break;
+    case 'sort_range': {
+      only('range','keys','header');
+      const {first,last,width,height}=box();
+      ensure(typeof a.header==='boolean'&&height>Number(a.header)&&Array.isArray(a.keys)&&
+        a.keys.length>0&&a.keys.length<=width);
+      const seen=new Set();
+      for(const key of a.keys){
+        ensure(typeof key==='string'&&/^[A-Z]{1,3}( (asc|desc))?$/.test(key));
+        const col=point(key.split(' ')[0]+'1').col;
+        ensure(col>=first.col&&col<=last.col&&!seen.has(col));seen.add(col);
+      }
+      break;
+    }
+    case 'filter': {
+      only('range','column','values','clear','blanks');
+      const {first,last,height}=box();
+      ensure(height>1&&typeof a.column==='string'&&/^[A-Z]{1,3}$/.test(a.column));
+      const col=point(a.column+'1').col;
+      ensure(col>=first.col&&col<=last.col);flag(a.clear);flag(a.blanks);
+      if(a.clear)ensure(a.values===undefined&&a.blanks===undefined);
+      else ensure(Array.isArray(a.values)&&a.values.length>0&&a.values.length<=256&&
+        a.values.every(v=>Number.isFinite(v)||typeof v==='boolean'||ordinary(v)&&v.length<=256));
+      break;
+    }
+    case 'create_table':
+      only('range','style','header','name');
+      ensure(box().height>1&&(a.header===undefined||a.header===true));
+      ensure(a.style===undefined||['TableStyleLight9','TableStyleMedium2'].includes(a.style));
+      ensure(a.name===undefined||typeof a.name==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,79}$/.test(a.name));
+      break;
+    case 'insert_chart': {
+      only('range','type','title','at');
+      const {width,height}=box();
+      ensure(width>1&&height>1&&['column','bar','line','pie'].includes(a.type));query(a.title);
+      if(a.at!==undefined)cell(a.at);
+      break;
+    }
+    case 'screenshot':
+      only('path');
+      ensure(ordinary(a.path)&&/^\/workspace\/.+\.png$/i.test(a.path)&&a.path.startsWith('/workspace/')&&
+        a.path.slice(11).split('/').every(part=>part&&!part.startsWith('.')&&!part.includes('\\')));
+      break;
     case 'list_commands': only('search');query(a.search);break;
     case 'list_functions': only('search','category');query(a.search);query(a.category);ensure(a.search||a.category);break;
     case 'undo':case 'redo': only('steps');ensure(a.steps===undefined||a.steps===1);break;
@@ -274,12 +316,12 @@ export function createChatEditor({state, authorize, run, generation, holdStep, s
           const after=await capture();
           active();
           ensure(same(after)&&after.inputGeneration===before.inputGeneration&&before.binding===after.binding);
-          if(read)ensure(after.revision===before.revision);
+          if(read||tool==='screenshot')ensure(after.revision===before.revision);
           ensure(Array.isArray(result?.content));
           if(!result.isError){
             previous=after;refreshRequired=false;
-            if(tool==='select'){
-              const range=call.name==='select'?call.arguments.range:call.arguments.params.range;
+            if(tool==='select'||tool==='filter'){
+              const range=call.name==='execute_command'?call.arguments.params.range:call.arguments.range;
               mark?.(owner,before.sheet,range);
             }
           }

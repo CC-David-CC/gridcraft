@@ -214,13 +214,18 @@ impl WriterQueue {
         }
         let name = packet["name"].as_str().ok_or("Missing tool.")?;
         let args = &packet["arguments"];
+        if name == "screenshot" {
+            // The host requests pixels only after the current frame consumed the grant.
+            return Ok(json!({"capture":true}));
+        }
         if name == "save_workbook" {
             let path = args["path"].as_str().ok_or("Choose an XLSX file.")?;
             return app.run(if doc.path.as_deref() == Some(path) { "file.save" } else { "file.saveAs" }, json!({"path":path}));
         }
         let key = (doc.uid, index, sheet.name.to_string());
         let response = self.cursor.apply(&mut app.session, owner, name, args)?;
-        if response["isError"] == false && (name == "select" || (name == "execute_command" && args["command"] == "selection.set")) {
+        if response["isError"] == false && (matches!(name, "select" | "filter") || (name == "execute_command" && args["command"] == "selection.set"))
+        {
             app.grid.agent_selection = Some((key.0, key.1, key.2, self.cursor.selection().current()));
         }
         Ok(response)

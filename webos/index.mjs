@@ -618,6 +618,37 @@ export function mount({instanceId, sessionId, resource = null, imported = null, 
         try{
           const result=await api().request('webos.gridcraft',{instruction});
           if(!admitted)throw Error('Unconfirmed GridCraft command.');
+          if(call.name==='screenshot'){
+            if(result?.capture!==true)throw Error('Capture was not admitted.');
+            const path=call.arguments.path, destination=canonicalPath(path.slice(11));
+            const unchanged=async()=>{
+              verify();available();
+              const state=await query('document.inspect');
+              await refresh();verify();available();
+              if(activeState().revision!==revision||state.activeSheet!==sheetIndex||
+                 state.sheets?.[sheetIndex]?.name!==sheet)throw Error('Workbook changed during capture.');
+            };
+            verify();
+            const {base64,width,height}=await api().request('ui.screenshot',{});
+            if(typeof base64!=='string'||base64.length>MAX_FILE||!Number.isSafeInteger(width)||width<=0||
+               !Number.isSafeInteger(height)||height<=0)throw Error('Missing GridCraft screenshot.');
+            const bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+            const header=new DataView(bytes.buffer);
+            if(bytes.length<33||header.getUint32(0)!==0x89504e47||header.getUint32(4)!==0x0d0a1a0a||
+               header.getUint32(12)!==0x49484452||header.getUint32(16)!==width||header.getUint32(20)!==height)
+              throw Error('Invalid screenshot.');
+            const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),
+              b=>b.toString(16).padStart(2,'0')).join('');
+            await unchanged();
+            const options={signal:abort.signal};
+            const receipt=identity(destination,await files.write(destination,new Blob([bytes],{type:'image/png'}),null,options));
+            verify();
+            const current=identity(destination,await files.version(destination,options));
+            await unchanged();
+            if(!receipt.acceptedRevision||receipt.sha256!==hash||current.sha256!==hash||
+               current.acceptedRevision!==receipt.acceptedRevision)throw Error('Unconfirmed screenshot. Check Files before retrying.');
+            return {isError:false,content:[{type:'text',text:JSON.stringify({path,width,height})}]};
+          }
           if(!saving)return result;
           if(!Number.isSafeInteger(result?.pendingSave))throw Error('Missing save ticket.');
           const id='gridcraft-save-'+result.pendingSave;

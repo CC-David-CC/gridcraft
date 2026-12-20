@@ -137,6 +137,12 @@ impl DocWindows {
             let first = app.session.active_window().and_then(|w| self.find(w)).or_else(|| self.list.active());
             self.viewports.set_root(first);
         }
+        // Keep the capture target in sync with promotions to the root viewport.
+        app.shots.windows.clear();
+        for (id, window) in self.list.iter() {
+            app.shots.windows.insert(*window, self.viewports.viewport_id(id));
+        }
+        app.shots.child_geometry.retain(|id, _| app.shots.windows.values().any(|v| v == id));
         if self.list.is_empty() {
             if self.quit_with_last_window {
                 if !app.allow_close {

@@ -698,7 +698,19 @@ fn admit(
     roots: Option<std::sync::Arc<gridcraft_engine::file_access::AutomationRoots>>,
 ) {
     let token = next_token(app);
-    let geometry = current_capture_geometry(app, ctx);
+    let window = app.native_windows.then(|| app.session.active_window()).flatten();
+    let mut geometry = current_capture_geometry(app, ctx);
+    if let Some(window) = window {
+        let Some(&viewport) = app.shots.windows.get(&window) else {
+            reject_shot(reply, token, "screenshot failed: the workbook window is not yet visible");
+            return;
+        };
+        if viewport != geometry.viewport_id {
+            // Start with an unknown size until the requested child draws.
+            geometry =
+                app.shots.child_geometry.get(&viewport).map_or(CaptureGeometry { viewport_id: viewport, viewport: None, ..geometry }, |(g, _)| *g);
+        }
+    }
     let expected = geometry.expected_size();
     let base64 = path.is_none();
     // A minimized or not-yet-laid-out window has no size: reserve the largest image the
@@ -770,6 +782,7 @@ fn admit(
         retries: 0,
         geometry,
         viewport_id: geometry.viewport_id,
+        window,
         document,
         epoch,
         expected,

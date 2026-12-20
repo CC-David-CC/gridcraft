@@ -1715,3 +1715,41 @@ mod agent_input_frames {
         assert_ne!(std::fs::read(&outside).unwrap(), saved, "the person's own commit must still be autosaved");
     }
 }
+
+#[test]
+fn a_child_capture_waits_for_its_own_pass_and_refuses_a_sibling_view_of_the_same_document() {
+    let ctx = sized_context(egui::vec2(64.0, 48.0));
+    let mut app = test_app();
+    app.native_windows = true;
+    let root = app.session.active_window().expect("first window");
+    let child = app.session.new_window().expect("second view");
+    app.session.activate_window(child);
+    let id = egui::ViewportId::from_hash_of("second view");
+    app.shots.windows.insert(root, egui::ViewportId::ROOT);
+    app.shots.windows.insert(child, id);
+    let (tx, rx) = std::sync::mpsc::channel();
+    admit(&mut app, &ctx, None, tx, None);
+    app.shots.requests[0].ready_at = 0.0;
+    assert!(issue_with(&ctx, &mut app, egui::RawInput::default()).is_empty());
+    assert_eq!(app.shots.requests[0].frames, 0);
+    let _ = ui_pass(&ctx, egui::RawInput::default(), |ui| drain_screenshots(&mut app, ui.ctx()));
+    assert!(rx.try_recv().is_err());
+    let mut raw = raw_of(egui::vec2(32.0, 24.0));
+    raw.viewport_id = id;
+    raw.viewports.insert(id, egui::ViewportInfo { parent: Some(egui::ViewportId::ROOT), ..Default::default() });
+    let mut callbacks = Vec::new();
+    for _ in 0..3 {
+        let out = ui_pass(&ctx, raw.clone(), |ui| issue_screenshots(&mut app, ui.ctx()));
+        callbacks.extend(out.viewport_output[&id].commands.iter().filter_map(|cmd| match cmd {
+            egui::ViewportCommand::Screenshot(cb) => Some(cb.clone()),
+            _ => None,
+        }));
+    }
+    assert_eq!(callbacks.len(), 1);
+    callbacks[0].clone().complete(std::sync::Arc::new(egui::ColorImage::filled([32, 24], egui::Color32::BLUE)));
+    app.session.activate_window(root);
+    assert_eq!(app.session.active().map(|d| d.uid), app.shots.requests[0].document);
+    let _ = ui_pass(&ctx, egui::RawInput::default(), |ui| drain_screenshots(&mut app, ui.ctx()));
+    assert_eq!(rx.try_recv().expect("wrong view refused")["ok"], false);
+    assert_eq!(app.shots.reserved(), 0);
+}
