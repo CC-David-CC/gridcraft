@@ -6,6 +6,8 @@
 
 ## WebOS browser review
 
+[Check two invoice totals with browser QCodex 0.179 in the review build](docs/browser-qcodex-179.md)
+
 The invoice workflow passed in sandboxed Chromium on **Intel UHD 620 graphics**
 and **SwiftShader software rendering**. Both opened an XLSX, recalculated a
 formula after a quantity change and saved a separate copy. The original stayed
