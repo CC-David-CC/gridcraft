@@ -139,7 +139,9 @@ def main():
     tools = {name: subprocess.check_output([name, '--version'], env=env, text=True).strip() for name in ['cargo', 'wasm-bindgen']}
     tools['rustc']=subprocess.check_output([env['RUSTC'],'--version'],env=env,text=True).strip()
     tools['rustcVerbose']=subprocess.check_output([env['RUSTC'],'--version','--verbose'],env=env,text=True).strip()
+    remove_name_section = args.profile == 'release'
     tools['buildConfiguration']={'jobs':args.jobs,'incremental':env['CARGO_INCREMENTAL'],'remapSourcePaths':True,
+        'removeNameSection':remove_name_section,
         'profileOverrides':{key:value for key,value in env.items() if key.startswith('CARGO_PROFILE_')},
         'sourceCargoConfigSHA256':hashlib.sha256((ROOT/'.cargo/config.toml').read_bytes()).hexdigest()}
     if tools['wasm-bindgen'] != 'wasm-bindgen 0.2.129':
@@ -168,7 +170,10 @@ def main():
     subprocess.run(build+['--locked','--offline','-p','gridcraft-web','--target','wasm32-unknown-unknown'],cwd=ROOT,env=env,check=True)
     output.mkdir(mode=0o700)
     wasm = target/'wasm32-unknown-unknown'/PROFILE_DIRS[args.profile]/'gridcraft-web.wasm'
-    subprocess.run(['wasm-bindgen','--target','web','--out-name','gridcraft','--out-dir',str(output),str(wasm)],env=env,check=True)
+    bindgen = ['wasm-bindgen', '--target', 'web']
+    if remove_name_section:
+        bindgen.append('--remove-name-section')
+    subprocess.run(bindgen+['--out-name','gridcraft','--out-dir',str(output),str(wasm)],env=env,check=True)
     # The browser advertises the reviewed subset of the native MCP catalog.
     registry = subprocess.check_output(['cargo','run','--locked','--offline','--quiet',
         '-p','gridcraft-mcp','--example','webos_registry'],cwd=ROOT,env=env)

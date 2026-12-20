@@ -88,6 +88,12 @@ This passes `--release` to the browser build and reads
 `wasm32-unknown-unknown/release/gridcraft-web.wasm`. The registry generator
 continues to use the native development profile with debug info disabled.
 
+Only the release build passes `--remove-name-section` to `wasm-bindgen`.
+Removing the WASM name section reduces download size but can leave stack
+traces with function indices instead of symbolic names. Development retains
+the name section for debugging. The receipt records this choice in
+`tools.buildConfiguration.removeNameSection`.
+
 Release uses the checked-in Cargo manifest (optimization level 3, thin LTO,
 16 codegen units, no debug info). The builder disables incremental compilation,
 discards inherited Cargo profile overrides and rejects Cargo configuration

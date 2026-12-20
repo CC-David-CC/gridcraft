@@ -121,12 +121,16 @@ class BrowserProfileTests(unittest.TestCase):
                 self.assertEqual(build.args[0], ['cargo', 'build'] + (['--release'] if receipt['profile'] == 'release' else []) +
                                  ['--locked','--offline','-p','gridcraft-web','--target','wasm32-unknown-unknown'])
                 directory = 'release' if receipt['profile'] == 'release' else 'debug'
-                self.assertEqual(bindgen.args[0][-1], str(target/'wasm32-unknown-unknown'/directory/'gridcraft-web.wasm'))
+                flags = ['--remove-name-section'] if receipt['profile'] == 'release' else []
+                self.assertEqual(bindgen.args[0], ['wasm-bindgen', '--target', 'web', *flags,
+                                 '--out-name', 'gridcraft', '--out-dir', str(output),
+                                 str(target/'wasm32-unknown-unknown'/directory/'gridcraft-web.wasm')])
                 return receipt
 
     def test_development_is_still_the_default(self):
         original = self.build()
         self.assertEqual(original['profile'], 'development')
+        self.assertIs(original['tools']['buildConfiguration']['removeNameSection'], False)
         self.assertEqual(original['tools']['buildConfiguration']['incremental'], '1')
         self.assertEqual(self.build('--profile', 'development'), original)
 
@@ -137,6 +141,7 @@ class BrowserProfileTests(unittest.TestCase):
             'CARGO_INCREMENTAL':'1', 'RUSTFLAGS':'-Copt-level=0'})
         self.assertEqual(receipt['profile'], 'release')
         config = receipt['tools']['buildConfiguration']
+        self.assertIs(config['removeNameSection'], True)
         self.assertEqual(config['incremental'], '0')
         self.assertEqual(config['profileOverrides'], {'CARGO_PROFILE_DEV_DEBUG':'0'})
 
