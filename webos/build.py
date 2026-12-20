@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a reviewed GridCraft development browser graph into a new external directory."""
+"""Build a reviewed GridCraft browser graph into a new external directory."""
 import argparse
 import hashlib
 import json
@@ -10,6 +10,19 @@ import subprocess
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
+PROFILE_DIRS = {'development': 'debug', 'release': 'release'}
+
+
+def check_release_config(cargo_home):
+    # Cargo merges configuration from its invocation directory, ancestors and home.
+    directories = [parent/'.cargo' for parent in (ROOT, *ROOT.parents)]
+    for directory in [*directories, ROOT/cargo_home]:
+        for name in ('config', 'config.toml'):
+            path = directory/name
+            if path.is_file():
+                config = tomllib.loads(path.read_text(encoding='utf-8'))
+                if 'profile' in config or 'include' in config:
+                    raise ValueError(f'Release requires Cargo configuration without profile overrides or includes: {path}')
 
 
 def git(root, *args):
@@ -56,7 +69,12 @@ def copy_licence_documents(directory, notices, *, declared_licence_directory=Fal
             shutil.copy2(path, dest)
 
 
-def finalize(output, fonts, tools, *, compiled_source_commit=None):
+def finalize(output, fonts, tools, *, compiled_source_commit=None, profile='development'):
+    if profile not in PROFILE_DIRS:
+        raise ValueError('Unknown browser profile')
+    packaging_commit = git(ROOT, 'rev-parse', 'HEAD')
+    if profile == 'release' and compiled_source_commit not in (None, packaging_commit):
+        raise ValueError('Release requires the same compiled and packaging source')
     html=(output/'index.html').read_text()
     if '<script type="module" src="./bootstrap.mjs"></script>' not in html or '<script>' in html:
         raise ValueError('The hosted graph requires its external CSP-compatible initializer')
@@ -75,10 +93,9 @@ def finalize(output, fonts, tools, *, compiled_source_commit=None):
             files.append({'path': path.relative_to(output).as_posix(), 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()})
     if sum(f['path'].endswith('.wasm') for f in files) != 1:
         raise ValueError('The native workbook browser graph must be present')
-    packaging_commit = git(ROOT, 'rev-parse', 'HEAD')
     receipt = {'schema': 'webos-component-build/1', 'component': 'gridcraft', 'sourceCommit': compiled_source_commit or packaging_commit,
                'packagingSourceCommit': packaging_commit,
-               'profile': 'development', 'tools': tools, 'buildInputs': verify_inputs(fonts),
+               'profile': profile, 'tools': tools, 'buildInputs': verify_inputs(fonts),
                'cargoLockSHA256': hashlib.sha256((ROOT/'Cargo.lock').read_bytes()).hexdigest(), 'files': files,
                'totalBytes': sum(f['bytes'] for f in files), 'qualification': 'Built native browser graph; account/browser acceptance is separate'}
     (output/'component-build.json').write_text(json.dumps(receipt, indent=2)+'\n')
@@ -90,6 +107,8 @@ def main():
     for name in ['output', 'target-dir', 'fonts', 'craft-libs-origin', 'egui-origin', 'winit-origin', 'winprint-origin']:
         parser.add_argument('--'+name, type=Path, required=True)
     parser.add_argument('--jobs', type=int, choices=range(1, 17), default=2)
+    parser.add_argument('--profile', choices=PROFILE_DIRS, default='development',
+                        help='Cargo profile for the browser WASM (default: development)')
     args = parser.parse_args()
     output, target = external(args.output), external(args.target_dir)
     if output.exists() or output.is_relative_to(target) or target.is_relative_to(output):
@@ -103,7 +122,12 @@ def main():
     env = dict(os.environ, RUSTUP_TOOLCHAIN=channel, CARGO_TARGET_DIR=str(target), CARGO_BUILD_JOBS=str(args.jobs),
                CARGO_PROFILE_DEV_DEBUG='0', CARGO_NET_OFFLINE='true', CRAFT_FONTS_REQUIRED='1',
                CRAFT_FONTS_DIR=str(args.fonts))
+    if args.profile == 'release':
+        check_release_config(Path(env.get('CARGO_HOME') or Path.home()/'.cargo'))
+        env['CARGO_INCREMENTAL'] = '0'
     for key in list(env):
+        if args.profile == 'release' and key.startswith('CARGO_PROFILE_') and key != 'CARGO_PROFILE_DEV_DEBUG':
+            del env[key]
         if key in ('RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS','CARGO_BUILD_RUSTFLAGS','RUSTC_BOOTSTRAP') or key.startswith('CARGO_TARGET_') and key.endswith('_RUSTFLAGS'):
             env.pop(key,None)
     env['RUSTC']=subprocess.check_output(['rustup','which','--toolchain',channel,'rustc'],env=env,text=True).strip()
@@ -138,9 +162,13 @@ def main():
     env['CARGO_NET_GIT_FETCH_WITH_CLI'] = 'true'
     commit = git(ROOT, 'rev-parse', 'HEAD')
     os.umask(0o077)
-    subprocess.run(['cargo','build','--locked','--offline','-p','gridcraft-web','--target','wasm32-unknown-unknown'],cwd=ROOT,env=env,check=True)
+    build = ['cargo', 'build']
+    if args.profile == 'release':
+        build.append('--release')
+    subprocess.run(build+['--locked','--offline','-p','gridcraft-web','--target','wasm32-unknown-unknown'],cwd=ROOT,env=env,check=True)
     output.mkdir(mode=0o700)
-    subprocess.run(['wasm-bindgen','--target','web','--out-name','gridcraft','--out-dir',str(output),str(target/'wasm32-unknown-unknown/debug/gridcraft-web.wasm')],env=env,check=True)
+    wasm = target/'wasm32-unknown-unknown'/PROFILE_DIRS[args.profile]/'gridcraft-web.wasm'
+    subprocess.run(['wasm-bindgen','--target','web','--out-name','gridcraft','--out-dir',str(output),str(wasm)],env=env,check=True)
     # The browser advertises the reviewed subset of the native MCP catalog.
     registry = subprocess.check_output(['cargo','run','--locked','--offline','--quiet',
         '-p','gridcraft-mcp','--example','webos_registry'],cwd=ROOT,env=env)
@@ -155,7 +183,7 @@ def main():
     shutil.copy2(ROOT/'webos/index.html',output/'index.html')
     if git(ROOT, 'rev-parse', 'HEAD') != commit or git(ROOT, 'status', '--porcelain'):
         raise RuntimeError('Source changed while building; output is unqualified')
-    receipt = finalize(output, args.fonts, tools)
+    receipt = finalize(output, args.fonts, tools, compiled_source_commit=commit, profile=args.profile)
     print(json.dumps({'component': 'gridcraft', 'bytes': receipt['totalBytes'], 'files': len(receipt['files'])}))
 
 

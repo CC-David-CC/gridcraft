@@ -81,20 +81,36 @@ python3 webos/build.py --output /external/new-gridcraft-artifact \
   --winit-origin /inputs/winit.git --winprint-origin /inputs/winprint.git --jobs 8
 ```
 
-The toolchain is `nightly-2026-11-16`, target `wasm32-unknown-unknown`, development
-profile without debug info, matching `wasm-bindgen 0.2.129`. The recipe uses Cargo
-and wasm-bindgen directly; no Trunk or optimizer installation is required. It
-verifies all provider commits in the actual lock, builds locked/offline, packages
-one native WASM graph with an external module loader and CSS, copies notices and
-hashes every payload in `component-build.json`. It refuses source/cache/output
-collisions, a dirty source, an existing output and an insufficient disk reserve.
-Account/browser acceptance is separate from production of this graph.
+The default `--profile development` builds the browser WASM without debug info
+in `wasm32-unknown-unknown/debug`. To build the optimized browser graph, add
+`--profile release` to the same command and choose a fresh output directory.
+This passes `--release` to the browser build and reads
+`wasm32-unknown-unknown/release/gridcraft-web.wasm`. The registry generator
+continues to use the native development profile with debug info disabled.
 
-Only `craft-web-host` advances to the reviewed WebOS provider commit
-`94981849457596b032355f74144cdd91c04d5df5` for identified saves. Other craft-libs
-pins remain `aa84415b…` and `bb57d422…`; their actual APIs are not presumed
-interchangeable. Localization is compiled from this repository. There are no
-external translation or model inputs in this browser graph.
+Release uses the checked-in Cargo manifest (optimization level 3, thin LTO,
+16 codegen units, no debug info). The builder disables incremental compilation,
+discards inherited Cargo profile overrides and rejects Cargo configuration
+files with profile tables or includes. Use stable absolute mount paths when
+repeating a build. The reviewed layout mounts source at `/src/gridcraft`,
+fonts at `/fonts`, the target cache at `/target`, Cargo and Rustup homes at
+`/cargo` and `/rustup`, and the build user’s home at `/home/build`. The builder
+remaps source paths in both profiles.
+
+Use `nightly-2026-11-16` and `wasm-bindgen 0.2.129` directly. No Trunk or
+extra optimizer is required. Both profiles verify the provider commits in
+`Cargo.lock`, build locked and offline, package one native WASM graph with
+an external module loader and CSS, and copy notices. The builder records the
+selected profile, source and packaging commits, tool versions, inputs and
+file hashes in `component-build.json`. A release requires matching source and
+packaging commits. The builder refuses source/cache/output collisions, a dirty
+source, an existing output and an insufficient disk reserve. Account and
+browser acceptance are separate checks.
+
+The current lock pins `craft-web-host` and the other craft-libs packages to
+`842aedc3b7fdd1500d095ba4fd62a7b60e8b04da` except for `craft-nightly` at
+`1f6c3a21f85ed96f8fd4ddd5a959d4e1edbedb24`. Localization is compiled from
+this repository. This browser graph has no external translation or model inputs.
 
 ## Format and provenance limits
 
