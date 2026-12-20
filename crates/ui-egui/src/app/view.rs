@@ -17,6 +17,11 @@ impl SheetApp {
         Some((self.session.active_window()?, self.session.active()?.wb.active()?.uid.get()))
     }
 
+    /// Whether this window is still using the saved first visible cell.
+    pub(crate) fn opening_view(&self) -> bool {
+        self.scroll_key().is_some_and(|key| !self.views.contains_key(&key))
+    }
+
     pub fn view(&self) -> SheetView {
         self.scroll_key().and_then(|k| self.views.get(&k).copied()).unwrap_or_else(|| self.saved_view())
     }

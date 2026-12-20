@@ -211,6 +211,20 @@ impl Geo {
     pub fn cell_rect(&self, sh: &Sheet, c: CellRef) -> Rect {
         Rect::from_min_max(pos2(self.x(sh, c.col), self.y(sh, c.row)), pos2(self.x_end(sh, c.col), self.y_end(sh, c.row)))
     }
+    /// A partially visible column that can fit in the scrolling area without resizing.
+    pub(super) fn clipped_column(&self, sh: &Sheet, cell: CellRef, rect: Rect) -> bool {
+        let left = self.cells.left() + self.frozen_w;
+        let right = self.cells.right();
+        cell.col >= self.fc
+            && (rect.left() < left || rect.right() > right)
+            && rect.left() < right
+            && rect.right() > left
+            && rect.width() <= right - left
+            && rect.height() <= self.cells.height() - self.frozen_h
+            && self.paper.is_none()
+            && sh.merge_at(cell).is_none()
+    }
+
     pub fn range_rect(&self, sh: &Sheet, r: RangeRef) -> Rect {
         let a = self.cell_rect(sh, r.start);
         let b = self.cell_rect(sh, r.end);

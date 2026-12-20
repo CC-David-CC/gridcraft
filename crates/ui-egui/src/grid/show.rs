@@ -157,6 +157,19 @@ pub fn show(app: &mut SheetApp, ui: &mut egui::Ui) {
     view.scroll.x = view.scroll.x.min(max_x);
     view.scroll.y = view.scroll.y.min(max_y);
     let mut geo = make_geo(app, view.scroll);
+    // XLSX restores a whole top-left cell, losing a partial-column scroll. On first layout
+    // or narrowing, reveal a clipped selection without chasing a cell the user panned past.
+    if !app.grid.ensure_visible
+        && (app.opening_view() || app.grid.geo.as_ref().is_some_and(|prev| prev.rect.width() > geo.rect.width()))
+        && !resp.dragged()
+        && sel.ranges.len() == 1
+        && sel.current().is_single()
+    {
+        let r = geo.cell_rect(sh, sel.active);
+        if r.top() >= geo.cells.top() + geo.frozen_h && r.bottom() <= geo.cells.bottom() && geo.clipped_column(sh, sel.active, r) {
+            app.grid.ensure_visible = true;
+        }
+    }
     // Keep the active cell (or the moving end of an extension) visible after keyboard moves.
     ActiveCellVisibility { app, wb: &wb, si, sh, selection: &sel, paper, make_geo: &make_geo }.update(&mut view, &mut geo);
     // Snap scrolling to whole rows/columns at rest like Excel? Keep smooth (better on trackpads).

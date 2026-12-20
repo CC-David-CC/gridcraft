@@ -141,3 +141,60 @@ fn each_window_scrolls_on_its_own_and_a_closed_windows_positions_are_dropped() {
     assert_eq!(first_scrolled_row(&h), 50, "the first window kept its own position");
     assert!(h.state().views.keys().all(|(w, _)| *w == first), "nothing is kept for the closed window: {:?}", h.state().views.keys());
 }
+
+fn saved_selection(cell: CellRef) -> Harness {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().view_active = cell;
+    let mut session = Session::new();
+    session.add_document(DocState::new(wb, None, "Invoice.xlsx".into(), gridcraft_engine::Trust::Local));
+    let mut h = crate::common::builder().with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut SheetApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        crate::common::app(session),
+    );
+    h.run_steps(4);
+    h
+}
+
+fn layout(h: &Harness) -> Geo {
+    let app = h.state();
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll)
+}
+
+#[test]
+fn reopen_reveals_a_partially_visible_active_cell_without_following_an_offscreen_one() {
+    let first = saved_selection(CellRef::new(0, 0));
+    let sheet = first.state().session.active().unwrap().wb.active().unwrap();
+    let geo = layout(&first);
+    let edge = geo.cell_at(sheet, geo.cells.right_center());
+    let cell = CellRef::new(1, edge.col);
+    let r = geo.cell_rect(sheet, cell);
+    assert!(r.left() < geo.cells.right() && r.right() > geo.cells.right());
+    let mut h = saved_selection(cell);
+    assert_eq!(h.state().session.active().unwrap().selection.active, cell);
+    let reopened = layout(&h);
+    assert!(reopened.cells.contains_rect(reopened.cell_rect(sheet, cell)));
+    // Allow a deliberate pan to leave the selected cell partly visible.
+    h.state_mut().view_mut().unwrap().scroll.x = 0.0;
+    h.run_steps(4);
+    assert_eq!(h.state().view().scroll.x, 0.0);
+    let far = saved_selection(CellRef::new(1, cell.col + 10));
+    assert_eq!(far.state().view().scroll.x, 0.0);
+}
+
+#[test]
+fn narrowing_a_window_keeps_a_partly_visible_amount_readable() {
+    let cell = CellRef::new(1, 10);
+    let mut h = saved_selection(cell);
+    let geo = layout(&h);
+    let r = geo.cell_rect(h.state().session.active().unwrap().wb.active().unwrap(), cell);
+    assert!(geo.cells.contains_rect(r));
+    h.set_size(egui::vec2(1200.0 - geo.cells.right() + r.center().x, 800.0));
+    h.run_steps(5);
+    let geo = layout(&h);
+    let r = geo.cell_rect(h.state().session.active().unwrap().wb.active().unwrap(), cell);
+    assert!(geo.cells.contains_rect(r));
+}

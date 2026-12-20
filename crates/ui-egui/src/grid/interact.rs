@@ -597,7 +597,7 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
                 if p.x < r.left() + r.width() * 0.8 {
                     follow_link(app, &h.target);
                 }
-            } else if selected && !checkbox && clipped_column(geo, sh, c, r) {
+            } else if selected && !checkbox && geo.clipped_column(sh, c, r) {
                 // A tap on a partial column can hide the last digit of a right-aligned amount.
                 // Use the keyboard reveal after selection, never mid-drag or during a swipe.
                 app.grid.ensure_visible = true;
@@ -613,17 +613,6 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         // The first recognised drag already includes movement away from the press.
         select_to_pointer(app, geo, sh, wb, p);
     }
-}
-
-fn clipped_column(geo: &Geo, sh: &Sheet, cell: CellRef, rect: Rect) -> bool {
-    let left = geo.cells.left() + geo.frozen_w;
-    let right = geo.cells.right();
-    cell.col >= geo.fc
-        && (rect.left() < left || rect.right() > right)
-        && rect.width() <= right - left
-        && rect.height() <= geo.cells.height() - geo.frozen_h
-        && geo.paper.is_none()
-        && sh.merge_at(cell).is_none()
 }
 
 /// Tells the open dialog that a press on the grid selects: the reference box being picked into
