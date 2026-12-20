@@ -585,18 +585,23 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         }
     } else {
         note_selecting_press(app);
-        let _ = app.session.run("selection.set", json!({"cell": c.a1()}));
-        if acts && wb.styles.get(sh.style_id(c)).num_fmt.as_str() == "checkbox" {
+        let selected = app.session.run("selection.set", json!({"cell": c.a1()})).is_ok();
+        let checkbox = acts && wb.styles.get(sh.style_id(c)).num_fmt.as_str() == "checkbox";
+        if checkbox {
             let _ = app.run("cell.toggleCheckbox", json!({"cell": c.a1()}));
         }
         // A click on a hyperlink's text follows it (like Excel); elsewhere in the cell selects.
-        if let Some(h) = current_cell_link(app, c)
-            && acts
-            && !mods.any()
-        {
+        if acts && !mods.any() {
             let r = geo.cell_rect(sh, c);
-            if p.x < r.left() + r.width() * 0.8 {
-                follow_link(app, &h.target);
+            if let Some(h) = current_cell_link(app, c) {
+                if p.x < r.left() + r.width() * 0.8 {
+                    follow_link(app, &h.target);
+                }
+            } else if selected && !checkbox && clipped_column(geo, sh, c, r) {
+                // A tap on a partial column can hide the last digit of a right-aligned amount.
+                // Use the keyboard reveal after selection, never mid-drag or during a swipe.
+                app.grid.ensure_visible = true;
+                input.context.request_repaint();
             }
         }
     }
@@ -608,6 +613,17 @@ fn handle_press(app: &mut SheetApp, input: &InteractionInput<'_>) {
         // The first recognised drag already includes movement away from the press.
         select_to_pointer(app, geo, sh, wb, p);
     }
+}
+
+fn clipped_column(geo: &Geo, sh: &Sheet, cell: CellRef, rect: Rect) -> bool {
+    let left = geo.cells.left() + geo.frozen_w;
+    let right = geo.cells.right();
+    cell.col >= geo.fc
+        && (rect.left() < left || rect.right() > right)
+        && rect.width() <= right - left
+        && rect.height() <= geo.cells.height() - geo.frozen_h
+        && geo.paper.is_none()
+        && sh.merge_at(cell).is_none()
 }
 
 /// Tells the open dialog that a press on the grid selects: the reference box being picked into

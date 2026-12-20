@@ -80,3 +80,54 @@ fn one_finger_tap_still_selects_the_cell() {
     assert!(sel.active.row > 0, "a tap selects the tapped cell: {sel:?}");
     assert_eq!(h.state().view().scroll, egui::Vec2::ZERO);
 }
+
+fn cell_area(app: &SheetApp, cell: CellRef) -> (egui::Rect, egui::Rect) {
+    let sheet = app.session.active().unwrap().wb.active().unwrap();
+    let geo = gridcraft_ui_egui::grid::Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+    (geo.cells, geo.cell_rect(sheet, cell))
+}
+
+#[test]
+fn tapping_a_clipped_cell_reveals_the_full_amount() {
+    let mut h = harness(blank());
+    // Place the right edge of a column just beyond the viewport, regardless of the theme.
+    let (cell, dx) = {
+        let app = h.state();
+        let sheet = app.session.active().unwrap().wb.active().unwrap();
+        let geo = gridcraft_ui_egui::grid::Geo::new(sheet, app.grid.rect.unwrap(), app.view().scroll);
+        let cell = CellRef::new(1, geo.cell_at(sheet, geo.cells.right_center()).col + 1);
+        let r = geo.cell_rect(sheet, cell);
+        (cell, (r.right() - geo.cells.right() - r.width() / 3.0) / geo.z)
+    };
+    h.state_mut().view_mut().unwrap().scroll.x = dx;
+    h.run_steps(3);
+    let (cells, before) = cell_area(h.state(), cell);
+    assert!(before.right() > cells.right());
+    let tap = cells.intersect(before).center();
+    touch(&mut h, TouchPhase::Start, tap);
+    h.run_steps(1);
+    touch(&mut h, TouchPhase::End, tap);
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().selection.active, cell);
+    let (cells, after) = cell_area(h.state(), cell);
+    assert!(cells.contains_rect(after), "selected cell {after:?} is partly outside {cells:?}");
+}
+
+#[test]
+fn tapping_a_cell_partly_hidden_by_the_row_header_keeps_it_selected() {
+    let mut h = harness(blank());
+    let cell = CellRef::new(1, 0);
+    let (_, r) = cell_area(h.state(), cell);
+    h.state_mut().view_mut().unwrap().scroll.x = r.width() / 3.0;
+    h.run_steps(3);
+    let (cells, before) = cell_area(h.state(), cell);
+    assert!(before.left() < cells.left());
+    let tap = cells.intersect(before).center();
+    touch(&mut h, TouchPhase::Start, tap);
+    h.run_steps(1);
+    touch(&mut h, TouchPhase::End, tap);
+    h.run_steps(3);
+    assert_eq!(h.state().session.active().unwrap().selection.active, cell);
+    let (cells, after) = cell_area(h.state(), cell);
+    assert!(cells.contains_rect(after));
+}
