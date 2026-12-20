@@ -4,6 +4,23 @@
 
 <h1 align="center">GridCraft</h1>
 
+## WebOS browser review
+
+The invoice workflow passed in sandboxed Chromium on **Intel UHD 620 graphics**
+and **SwiftShader software rendering**. Both opened an XLSX, recalculated a
+formula after a quantity change and saved a separate copy. The original stayed
+unchanged. These checks used isolated storage and an emulated phone viewport.
+Physical phones and live, signed-in ARM64 qcodex still need verification.
+
+At 390 pixels wide, tap a partially visible amount to see both cents. The
+selected amount stays readable after saving, reopening or narrowing the window.
+Swipe across the grid to pan. In this test, four items at $12.50 plus 10% tax
+totaled $55.00. Changing the quantity to five in the copy produced $68.75.
+
+See the [WebOS build and integration notes](webos/README.md) for the release
+profile and browser controls. The browser uses `mcp__gridcraft__<tool>` for
+workbook commands.
+
 <p align="center">
   <b>Spreadsheets and data; an open-source, high-performance modern spreadsheet application, built in pure Rust.</b>
 </p>
