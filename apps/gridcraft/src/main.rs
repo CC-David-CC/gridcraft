@@ -589,7 +589,8 @@ fn main() -> eframe::Result<()> {
     app.watch_desktop_theme();
     // The updater is a stable-only service: a nightly is installed, replaced and updated by the
     // Launcher, so it never checks for one, never prompts and never writes craft-update's state.
-    if !nightly {
+    // Leave the shared editor ready for the first command. Help can still check on request.
+    if !nightly && control_port.is_none() && !craft_control::agents::mcp_flag() {
         app.start_update_check();
     }
     load_prefs(&mut app);

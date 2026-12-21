@@ -1,8 +1,27 @@
 # Check an invoice with GridCraft and browser QCodex 0.179
 
-**20 December 2026 · Isolated browser review.** The GridCraft provider is in the 274-function
-review catalog. The signed `e0108600` profile offered 28 app functions and excluded GridCraft. You
-can do the workbook steps by hand.
+**21 December 2026 · Browser QCodex 0.179.0 · [ksu.codes](https://ksu.codes/)**
+
+Viewer `44d8252d` offered 23 functions under `mcp__gridcraft`. The five-editor profile
+offered 236 app functions across eight namespaces. Its terminal tools are counted separately.
+The signed checks used Qwen4 on R730 and disposable files. Costs describe individual runs.
+
+A signed chat created an invoice and then changed the quantity. Independent XLSX checks
+found totals of 55.00 and 68.75. A new browser downloaded and reopened the revised workbook.
+The two turns used 38 requests including the title and settled at 35,416 CC.
+
+## Linux desktop with QCodex
+
+The native server listed **23 tools**. A visible Linux window received the cell edits and saved two XLSX files.
+Install matching `gridcraft` and `gridcraft-cli` binaries and configure the `gridcraft` MCP
+server in your QCodex profile. Use `gridcraft-cli mcp --when-closed launch` as the command
+in a graphical session. Set `--automation-read-root` and `--automation-write-root` to a dedicated project directory.
+See the [native MCP guide](mcp.md) for file access and connection options.
+
+The check left the window idle for 34 seconds before continuing. The connection refresh happens before a command. An uncertain edit is never replayed automatically.
+The controlled window skips the startup update prompt. Manual update checks remain available.
+The desktop tests used the native QCodex app server with scripted calls. They do not establish
+that a model will select every listed tool.
 
 ## Make two workbooks
 
@@ -28,7 +47,7 @@ indicated formats. Press Enter to finish a cell edit.
 On a narrow screen, swipe across the grid to pan. Tap a partially visible total to bring the cents
 into view. Try narrowing and reopening the workbook with that cell selected.
 
-## Try the linked editor in a review build
+## Try the linked editor with QCodex
 
 Open **Apps** in a signed-in browser QCodex session, check the workbook name and choose
 **Edit together**. With a fresh copy linked, try this request.
@@ -73,4 +92,4 @@ px touch emulation. Independent XLSX checks covered numeric cells, all three for
 percentage formats, both totals and the unchanged original. The
 [adapter tests](../webos/tests/mcp.test.mjs) use synthetic data.
 
-A physical phone, signed ARM64 model choices, live account storage and billing still need verification.
+A physical phone and other model choices still need verification.

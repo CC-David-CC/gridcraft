@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use craft_automation::security::{self, ProofRole};
 use craft_control::agents::{self as shared, AgentFolders, AgentSettings, Consent, HeadlessFolders, Route, WhenAppClosed};
@@ -149,13 +149,19 @@ pub struct Window {
     addr: SocketAddr,
     token: String,
     conn: Option<(BufReader<TcpStream>, TcpStream)>,
+    last_request: Instant,
     next_id: u64,
+}
+
+#[expect(clippy::disallowed_methods, reason = "the TCP window client is compiled only on native targets")]
+fn request_time() -> Instant {
+    Instant::now()
 }
 
 impl Window {
     /// A client for the window on `127.0.0.1:port` with `token`; connects on the first call.
     pub fn new(port: u16, token: String) -> Self {
-        Self { addr: SocketAddr::from(([127, 0, 0, 1], port)), token, conn: None, next_id: 1 }
+        Self { addr: SocketAddr::from(([127, 0, 0, 1], port)), token, conn: None, last_request: request_time(), next_id: 1 }
     }
 
     /// Connects and runs the challenge handshake.
@@ -179,6 +185,7 @@ impl Window {
         let proof = security::handshake_proof(&self.token, ProofRole::Client, &client_nonce, &server_nonce).map_err(|e| e.to_string())?;
         round_trip(&mut conn, 0, security::AUTH_METHOD, json!({"proof": proof}))?.map_err(|e| format!("GridCraft refused the agent token: {e}"))?;
         self.conn = Some(conn);
+        self.last_request = request_time();
         Ok(())
     }
 }
@@ -207,12 +214,15 @@ fn round_trip(conn: &mut (BufReader<TcpStream>, TcpStream), id: u64, method: &st
 
 impl Backend for Window {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        if self.conn.is_none() {
+        // A model may pause longer than the window's idle timeout. Refresh before
+        // sending, leaving a margin for scheduling. Never replay an uncertain edit.
+        if self.conn.is_none() || self.last_request.elapsed() >= security::IO_TIMEOUT / 2 {
             self.connect()?;
         }
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let Some(conn) = self.conn.as_mut() else { return Err("not connected".into()) };
+        self.last_request = request_time();
         match round_trip(conn, id, method, params) {
             Ok(answer) => answer,
             // Never sent again: the request may have run (#5000). The next call reconnects.
@@ -364,4 +374,28 @@ impl Backend for LiveBackend {
     fn describe(&self) -> String {
         "the open GridCraft window while AI agents may use it (ArtCraft Launcher › Settings › AI agents), otherwise a session without a window".into()
     }
+}
+
+#[test]
+#[allow(clippy::unwrap_used)] // Native test fixture.
+fn idle_window_is_refreshed_before_sending_the_next_edit() {
+    let token = security::generate_token().unwrap();
+    let host = craft_ui::runtime::windows::WindowHost::of(&egui::Context::default());
+    let (requests, server) = craft_automation::server::listen(0, token.clone(), host).unwrap();
+    let worker = std::thread::spawn(move || {
+        for expected in ["ping", "ping", "write_range"] {
+            let req = requests.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(req.method, expected);
+            req.reply.send(json!({"ok": true, "result": true})).unwrap();
+        }
+    });
+    let mut client = Window::new(server.addr.port(), token);
+    client.call("ping", json!({})).unwrap();
+    let initial = client.conn.as_ref().unwrap().1.local_addr().unwrap();
+    client.call("ping", json!({})).unwrap();
+    assert_eq!(initial, client.conn.as_ref().unwrap().1.local_addr().unwrap());
+    client.last_request -= security::IO_TIMEOUT;
+    client.call("write_range", json!({})).unwrap();
+    assert_ne!(initial, client.conn.as_ref().unwrap().1.local_addr().unwrap());
+    worker.join().unwrap();
 }
