@@ -12,16 +12,34 @@ The two turns used 38 requests including the title and settled at 35,416 CC.
 
 ## Linux desktop with QCodex
 
-The native server listed **23 tools**. A visible Linux window received the cell edits and saved two XLSX files.
-Install matching `gridcraft` and `gridcraft-cli` binaries and configure the `gridcraft` MCP
-server in your QCodex profile. Use `gridcraft-cli mcp --when-closed launch` as the command
-in a graphical session. Set `--automation-read-root` and `--automation-write-root` to a dedicated project directory.
-See the [native MCP guide](mcp.md) for file access and connection options.
+Use matching `gridcraft` and `gridcraft-cli` binaries in a graphical session with the suite’s
+`AI-MCP` integration enabled. Register the CLI as the `gridcraft` MCP server in QCodex.
+The tested arguments were `mcp --when-closed launch`. The server listed **23 tools**.
 
-The check left the window idle for 34 seconds before continuing. The connection refresh happens before a command. An uncertain edit is never replayed automatically.
-The controlled window skips the startup update prompt. Manual update checks remain available.
-The desktop tests used the native QCodex app server with scripted calls. They do not establish
-that a model will select every listed tool.
+Check the agent folders in **File → Options → Agents**. The default is
+`Documents/ArtCraft/Agents/GridCraft` under the user’s home directory. Ask QCodex to check
+`mcp__gridcraft__agent_folders` before opening or saving a file. The visible window uses its own agent folders. The CLI’s `--automation-read-root` and
+`--automation-write-root` flags apply to sessions without a window.
+See the [native MCP guide](mcp.md).
+
+Use a disposable copy of the example below. Start a fresh QCodex chat and try this request.
+
+> Open Sample.xlsx in GridCraft. Change B2 from 4 to 5. Keep the formulas and money formats.
+> Save the result as Five.xlsx. Check the total in both workbooks. Leave the original unchanged.
+
+QCodex used `mcp__gridcraft__set_cell` once and `mcp__gridcraft__save_workbook` once.
+All 22 calls completed. The original kept its digest. Both workbooks reopened and
+LibreOffice independently calculated $55.00 and $68.75. The three formulas stayed in place.
+
+On 21 December 2026 we tested native QCodex 0.179.0 with Qwen4 on R730 in an isolated
+Linux profile. The model used only GridCraft tools. The app window stayed open after the turn.
+The window appeared after 92.76 seconds and the task took 339.74 seconds, including
+generation and the final reply. These are measurements of one test. See the [tested source](https://github.com/CC-David-CC/gridcraft/tree/a21c05712240c7e2e2139aaeeefc18c00c5b410a)
+and the [five-editor comparison](https://github.com/CC-David-CC/WebOS/blob/ea67331656c7a2cb06c04cb483dbb44394aac1d7/docs/QCODEX-EDITOR-RELEASES.md#linux-desktop-checks-with-qcodex).
+
+A separate scripted test continued after 34 seconds idle. The connection refreshes before
+a command. An uncertain edit is never replayed automatically. The controlled window
+skips the startup update prompt. Manual checks remain available.
 
 ## Make two workbooks
 
