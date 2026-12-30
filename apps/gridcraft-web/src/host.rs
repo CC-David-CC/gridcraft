@@ -15,8 +15,7 @@
 //! - `gridcraft:save` (to the host): `{ name, saveAs, bytes, export }` for every file GridCraft
 //!   would otherwise download. With `export: false`, the host stores the XLSX workbook; with
 //!   `export: true`, it stores a separate file (such as a PDF) without replacing the workbook.
-//!   Ordinary embedding sets `saveAs` to false. The opt-in document host also reports
-//!   the save operation, ticket, document and revision for durable acknowledgements.
+//!   `saveAs` is `true` for an explicit workbook Save As and `false` for ordinary Save and exports.
 //! - `gridcraft:dirty` whenever unsaved changes appear or go away, `gridcraft:failed` when the
 //!   app couldn't start.
 //!
@@ -78,11 +77,9 @@ impl Bridge {
     pub fn connect(&self, services: &mut Services, inbox: Inbox, ctx: egui::Context) {
         self.listen(inbox, ctx);
         let bridge = self.clone();
-        services.download = Some(Box::new(move |name: &str, bytes: &[u8]| {
-            if let Err(e) = bridge.post_save(name, bytes) {
-                log::error!("couldn't hand {name} to the page: {e}");
-            }
-        }));
+        services.download = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, false)));
+        let bridge = self.clone();
+        services.host_save_as = Some(Box::new(move |name, bytes| bridge.post_save(name, bytes, true)));
     }
 
     /// `?author=`: the host's name for the user signs new notes and comments.
@@ -99,7 +96,7 @@ impl Bridge {
         let report = self.clone();
         app.enable_document_host(
             Box::new(move |value| {
-                save.post(SaveMessage::new(value.name, value.bytes), Some(&value)).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
+                save.post(SaveMessage::new(value.name, value.bytes, value.save_as), Some(&value)).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))
             }),
             Box::new(move |value| request.post_document_message("document-request", value)),
             Box::new(move |value| report.post_document_message("document-state", value)),
@@ -148,16 +145,23 @@ impl Bridge {
         self.host.post_dirty(app.session.documents().iter().any(|d| d.is_dirty()));
     }
 
-    fn post_save(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+    fn post_save(&self, path: &str, bytes: &[u8], save_as: bool) {
         let name = file_name(Some(path), "document");
-        self.save_target.post(SaveMessage::new(&name, bytes), None).map_err(|e| e.as_string().unwrap_or_else(|| format!("{e:?}")))?;
-        self.saved.borrow_mut().push(name);
-        Ok(())
+        match self.save_target.post(SaveMessage::new(&name, bytes, save_as), None) {
+            Ok(()) => self.saved.borrow_mut().push(name),
+            Err(e) => {
+                let error = e.as_string().unwrap_or_else(|| format!("{e:?}"));
+                log::error!("couldn't hand {path} to the page: {error}");
+            }
+        }
     }
 
     fn listen(&self, inbox: Inbox, ctx: egui::Context) {
         self.host.listen(move |message| {
             if let Message::Open { name, data } = message {
+                // `None` when the page sent no usable name; the pinned crate used to pass
+                // "document" for that, and `open_name` maps it to the default file name.
+                let name = name.unwrap_or_else(|| "document".to_string());
                 deliver_open(&inbox, &ctx, &name, &data);
             }
         });
@@ -179,6 +183,7 @@ impl SaveTarget {
         let set = |key, value: JsValue| js_sys::Reflect::set(&payload, &JsValue::from_str(key), &value);
         set("name", save.name.into())?;
         set("bytes", buffer.clone().into())?;
+        set("saveAs", JsValue::from_bool(save.save_as))?;
         set("export", JsValue::from_bool(save.export))?;
         if let Some(ticket) = ticket {
             // Only the document host acknowledges a particular revision. Posting
@@ -189,8 +194,6 @@ impl SaveTarget {
             set("saveAs", ticket.save_as.into())?;
             set("operation", JsValue::from_str(if ticket.save_as { "file.saveAs" } else { "file.save" }))?;
             set("documentSave", JsValue::TRUE)?;
-        } else {
-            set("saveAs", JsValue::FALSE)?;
         }
         match self {
             Self::Parent { parent, origin } => {
