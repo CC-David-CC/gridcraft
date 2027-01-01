@@ -587,6 +587,45 @@ fn invalid_sort_keys_are_invalid_params() {
 }
 
 #[test]
+fn workbook_replies_identify_the_same_target_after_focus_moves() {
+    let mut s = server();
+    ok(&mut s, "set_cell", json!({"cell":"B4","input":112}));
+    let original = ok(&mut s, "list_windows", json!({}))[0].clone();
+    let added = ok(&mut s, "new_workbook", json!({"sample":"budget"}));
+    let rows = ok(&mut s, "list_windows", json!({}));
+    let budget = rows.as_array().unwrap().iter().find(|w| w["active"] == true).unwrap();
+    assert_eq!(added["index"], budget["index"]);
+    assert_eq!(added["doc"], budget["doc"]);
+    assert_eq!(added["window"], budget["window"]);
+    assert_ne!(added["doc"], original["doc"]);
+
+    // The user returns to their first workbook between the write and the save.
+    let doc = &added["doc"];
+    ok(&mut s, "write_range", json!({"doc":doc,"range":"B2:B4","values":[[40],[20],["=SUM(B2:B3)"]]}));
+    ok(&mut s, "execute_command", json!({"command":"window.activate","params":{"window":original["window"]}}));
+    let path = tmp("background-budget.xlsx");
+    ok(&mut s, "save_workbook", json!({"path":path,"doc":doc}));
+    assert_eq!(ok(&mut s, "get_cell", json!({"cell":"B4"}))["value"], json!(112.0));
+    let again = ok(&mut s, "open_workbook", json!({"path":path}));
+    assert_eq!(again["alreadyOpen"], true);
+    assert_eq!(again["doc"], added["doc"]);
+    assert_eq!(again["window"], added["window"]);
+
+    let mut fresh = server();
+    let opened = ok(&mut fresh, "open_workbook", json!({"path":path}));
+    let blank = ok(&mut fresh, "new_workbook", json!({}));
+    assert!(blank["doc"].is_u64() && blank["window"].is_u64());
+    assert_ne!(opened["doc"], blank["doc"]);
+    let rows = ok(&mut fresh, "list_windows", json!({}));
+    let saved = rows.as_array().unwrap().iter().find(|w| w["doc"] == opened["doc"]).unwrap();
+    assert_eq!(saved["window"], opened["window"]);
+    let b4 = ok(&mut fresh, "get_cell", json!({"cell":"B4","doc":opened["doc"]}));
+    assert_eq!(b4["formula"], "=SUM(B2:B3)");
+    assert_eq!(b4["value"], json!(60.0));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn a_window_argument_routes_tools_to_that_window() {
     let mut s = server();
     ok(&mut s, "set_cell", json!({"cell": "A1", "input": "book one"}));

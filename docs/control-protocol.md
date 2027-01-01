@@ -102,6 +102,10 @@ fits. `path` writes the PNG to a file instead of returning base64 text and so av
 base64 costs, but it does not bypass the per-image, aggregate, encoding-working-set or peak
 limits.
 
+`file.new` and `file.open` return the workbook's `doc` and `window` IDs together with its list
+position (`index`). This includes switching to a file already open. Use the returned `doc`
+on subsequent `engine.execute` calls to keep editing that workbook if another window takes focus.
+
 Any other method name that is a command id (e.g. `home.bold`) runs that command. Its params may
 include `window` or `doc` to run it in that window, as with `engine.execute`; the window commands
 (`window.*`, `view.newWindow`, `view.hideWindow`, `view.unhideWindow`, `view.switchWindows`) read

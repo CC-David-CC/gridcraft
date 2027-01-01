@@ -99,6 +99,12 @@ Every tool that acts on a workbook (all but `list_commands`, `list_functions`, `
 `new_workbook`, `screenshot` and `agent_folders`) also takes `window` or `doc`, an id from `list_windows`, and acts in that window
 (for `doc`, the workbook's most recent window) without bringing it forward. Without them it acts in the active window.
 
+When you create or open a workbook, keep the returned `doc` (workbook ID) or `window` (view ID).
+Pass it to each edit, read and save so a change of focus cannot redirect the next step.
+The `index` is the workbook's position in the list. It can change as workbooks close.
+Use the IDs from the current session. If `alreadyOpen` is true, the app selected the open copy.
+To check the saved file independently, open it in a fresh session.
+
 Results are one text block holding pretty JSON; failures set `isError: true` with a readable message. Unknown tools,
 missing required arguments and wrong argument types are JSON-RPC `-32602` errors; malformed JSON is `-32700`; unknown
 methods `-32601`.

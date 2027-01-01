@@ -367,7 +367,7 @@ fn base_tool_definitions() -> Vec<Value> {
         tool(
             "open_workbook",
             "Open workbook",
-            "Open a workbook file (.xlsx, .xlsm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json) and make it active. Excel 97-2003 .xls imports values, formulas and number formats; XLSB and ODS import worksheet data and cached formula values only; check the returned warnings.",
+            "Open a workbook file (.xlsx, .xlsm, .xls, .xlsb, .ods, .csv, .tsv, .txt, .json) and make it active. Pass the returned `doc` to later edits, reads and saves, including when the file is already open. Excel 97-2003 .xls imports values, formulas and number formats; XLSB and ODS import worksheet data and cached formula values only; check the returned warnings.",
             obj(json!({"path": string("File path")}), &["path"]),
             false,
         ),
@@ -382,7 +382,7 @@ fn base_tool_definitions() -> Vec<Value> {
         tool(
             "new_workbook",
             "New workbook",
-            "Create a new workbook and make it active: blank, or a built-in sample (\"budget\", \"sales\", \"grades\").",
+            "Create a blank workbook or a built-in sample (\"budget\", \"sales\", \"grades\") and make it active. Pass the returned `doc` to later edits, reads and saves. The `index` is its position in the list.",
             obj(json!({"sample": enumeration("Sample workbook", &["budget", "sales", "grades"])}), &[]),
             false,
         ),
