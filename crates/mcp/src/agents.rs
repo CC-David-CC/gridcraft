@@ -446,7 +446,7 @@ fn idle_window_is_refreshed_before_sending_the_next_edit() {
     client.call("ping", json!({})).unwrap();
     // A stale connection cannot leak across requests. Close the probe before
     // sending an edit and check that it is delivered exactly once.
-    let probe = client.open_connection().unwrap();
+    let probe = client.open_connection().map_err(AttemptError::message).unwrap();
     probe.1.shutdown(std::net::Shutdown::Both).unwrap();
     client.call("ping", json!({})).unwrap();
     client.call("write_range", json!({})).unwrap();
